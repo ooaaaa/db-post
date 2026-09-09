@@ -1,15 +1,12 @@
 {
-  "name": "db-post",
+  "name": "db-post-service",
   "version": "0.1.0",
-  "description": "网络隔离环境的数据库代理网关，将数据库协议转换为 HTTP API",
+  "private": true,
+  "description": "db-post service 源码，构建和发布由根目录 package.json 管理",
   "type": "module",
-  "bin": {
-    "db-post": "./dist/index.js"
-  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc",
-    "start": "node dist/index.js"
+    "build": "tsc"
   },
   "dependencies": {
     "@hono/node-server": "^1.13.0",

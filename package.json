@@ -1,0 +1,52 @@
+{
+  "name": "db-post",
+  "version": "0.1.0",
+  "description": "网络隔离环境的数据库代理网关，将数据库协议转换为 HTTP API",
+  "type": "module",
+  "bin": {
+    "db-post": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "dev": "tsx watch service/src/index.ts",
+    "build": "tsc -p service/tsconfig.json",
+    "start": "node dist/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@hono/node-server": "^1.13.0",
+    "@zilliz/milvus2-sdk-node": "^3.0.5",
+    "hono": "^4.7.0",
+    "ioredis": "^6.0.0",
+    "kafkajs": "^2.2.4",
+    "mongodb": "^7.6.0",
+    "mssql": "^12.6.0",
+    "mysql2": "^3.22.5",
+    "neo4j-driver": "^6.2.0",
+    "pg": "^8.13.0"
+  },
+  "optionalDependencies": {
+    "better-sqlite3": "^12.11.1",
+    "oracledb": "^7.0.0"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/mssql": "^12.3.0",
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.11.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "better-sqlite3",
+      "esbuild"
+    ]
+  },
+  "license": "MIT"
+}

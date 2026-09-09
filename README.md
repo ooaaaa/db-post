@@ -1,124 +1,157 @@
-# DBX - 网络隔离环境的数据库远程操作入口
+# db-post
 
-DBX 面向生产环境和网络隔离场景。在能够访问数据库的服务器上通过 CLI 启动 DBX，将数据库协议转换为受控 HTTP API，并同时提供 Web 页面：Agent 直接调用 API，人类通过浏览器操作。
-
-产品以 Linux 为首要运行平台，同时保持 macOS、Windows 跨平台兼容。数据库 TCP 端口无需暴露给远端调用方。
-
-## 产品定位
-
-- **CLI-first**：安装、配置、启动、停止、状态、日志和升级均通过 `dbx` 命令完成。
-- **Agent-first**：HTTP API 是第一等产品接口，契约必须稳定、可发现、可自动化。
-- **Web-assisted**：需要 UI 时只提供 Web，服务于人类浏览、查询和确认操作。
-- **生产环境优先**：默认考虑鉴权、最小暴露、超时、结果限制、审计与凭据安全。
-- **Linux 优先、跨平台支持**：优先保证 Linux 服务器部署，再验证 macOS 和 Windows。
-
-## 目标架构
+网络隔离环境的数据库远程操作入口。在能够访问数据库的服务器上通过 CLI 启动本地网关，将数据库原生协议转换为受控 HTTP API。Agent 通过 curl 调用 API，人类通过 Web 页面操作。
 
 ```
-远端 Agent / 自动化程序 ─────── HTTP API ───────┐
-                                                │
-远端人类用户 ─────────────── Web 页面 ──────────┤
-                                                ▼
-                                  ┌────────────────────────┐
-                                  │ DBX CLI 启动的本地网关  │
-                                  │                        │
-                                  │ Service：鉴权与协议桥接 │
-                                  │ Web：人类操作界面       │
-                                  └───────────┬────────────┘
-                                              │ 数据库原生协议
-                                              ▼
-                                  PostgreSQL / MySQL / SQLite
-                                  SQL Server / Oracle
+远端 Agent / 自动化脚本 ──── curl ──── HTTP API ────┐
+                                                     │
+远端人类用户 ──── 浏览器 ──── Web UI ───────────────┤
+                                                     ▼
+                                       ┌──────────────────────┐
+                                       │  db-post 本地网关     │
+                                       │  鉴权 · 协议桥接      │
+                                       └──────────┬───────────┘
+                                                  │ 原生协议
+                                    ┌─────────────┼─────────────┐
+                                    ▼             ▼             ▼
+                              PostgreSQL       MySQL        更多数据库
+                                Redis        MongoDB       消息队列
 ```
 
-核心链路是 `CLI → HTTP 网关 → 数据库`。Web 是 HTTP API 的人类客户端，不是系统运行入口；Agent 不依赖 Web、浏览器状态或前端 adapter。
+数据库 TCP 端口不暴露给远端调用方，所有访问经过 db-post 的 HTTP 入口。
 
-## 目标 CLI 形态
+## 设计原则
 
-以下命令是产品目标，当前尚未全部实现：
+- **CLI-first**：安装、启动、停止、配置和升级统一通过 `db-post` 命令完成
+- **Agent-first**：HTTP API 是第一等接口，稳定、可发现、可自动化；Agent 用 curl 直接调用
+- **Web-assisted**：Web UI 是 HTTP API 的人类客户端，服务于浏览和确认操作（尚未实现）
+- **生产安全**：默认强 Token、最小监听、超时、结果限制、审计
+- **Linux 优先**：首要保证 Linux 服务器部署，同时支持 macOS 和 Windows
+
+## 项目结构
+
+```
+db-post/
+├── package.json   # 发布入口（name: db-post, bin: db-post）
+├── service/       # 源码（CLI + HTTP API）
+│   ├── src/
+│   │   ├── index.ts           # 入口：CLI 参数解析 + 服务启动
+│   │   ├── routes/            # HTTP 路由
+│   │   ├── drivers/           # 数据库/中间件驱动
+│   │   ├── middleware/        # 鉴权等中间件
+│   │   └── lib/               # 工具函数（banner、隧道、网络）
+│   ├── tsconfig.json          # 编译配置，outDir → 根目录 dist/
+│   └── package.json           # 开发依赖（private，不发布）
+├── dist/          # 构建产物（npm publish 打包此目录）
+├── web/           # Web UI（Next.js，独立包，尚未集成）
+├── docker/        # 本地开发用数据库容器
+├── docs/          # 架构和协议文档
+├── skill/         # Agent Skill 文档
+└── install.sh     # 一键安装脚本
+```
+
+根目录 `package.json` 是唯一发布入口。源码在 `service/src/`，构建产物输出到根 `dist/`，`npm publish` 在根目录执行。
+
+## 快速开始
+
+### 安装
 
 ```bash
-# 在数据库可达的服务器上启动 API 与 Web
-DBX_TOKEN='<strong-token>' dbx serve --host 127.0.0.1 --port 3901
+# 一键安装（Linux / macOS，自动安装 Node.js）
+curl -fsSL https://raw.githubusercontent.com/user/db-post/main/install.sh | sh
 
-# 查看运行状态和日志
-dbx status
-dbx logs
-
-# 停止服务
-dbx stop
+# 或手动安装（需要 Node.js >= 20）
+npm install -g db-post
 ```
 
-对外访问应通过受控内网、VPN、SSH 隧道或带 TLS 的反向代理开放。生产环境禁止使用默认 Token，禁止直接暴露数据库 TCP 端口。
-
-## HTTP API
-
-当前统一 SQL 执行入口：
-
-```text
-POST /api/{dbType}/sql
-```
-
-`dbType` 支持 `postgres`、`mysql`、`sqlite`、`mssql`、`oracle`。请求需携带 `Authorization: Bearer <token>`，详细契约见 [`service/API.md`](service/API.md)。
+### 启动
 
 ```bash
-curl -X POST http://127.0.0.1:3901/api/postgres/sql \
+# 设置 Token 并启动（生产环境禁止使用默认 Token）
+DBX_TOKEN='your-strong-token' db-post
+
+# 指定端口
+PORT=8080 DBX_TOKEN='your-token' db-post
+
+# 关闭 cloudflared 隧道
+DBX_TUNNEL=0 DBX_TOKEN='your-token' db-post
+```
+
+默认监听 `http://localhost:3901`。
+
+### Agent 调用示例
+
+```bash
+# PostgreSQL 查询
+curl -s -X POST http://localhost:3901/api/sql/postgres \
   -H "Authorization: Bearer $DBX_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
-    "connection": {
-      "host": "127.0.0.1",
-      "port": 5432,
-      "database": "postgres",
-      "user": "postgres",
-      "password": "<password>"
-    },
-    "sql": "SELECT 1"
+    "connection": {"host":"127.0.0.1","port":5432,"database":"postgres","user":"postgres","password":"postgres"},
+    "sql": "SELECT * FROM users LIMIT 10"
   }'
+
+# Redis
+curl -s -X POST http://localhost:3901/api/redis/command \
+  -H "Authorization: Bearer $DBX_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"connection":{"host":"127.0.0.1","port":6379},"command":"PING"}'
+
+# 健康检查（无需 Token）
+curl -s http://localhost:3901/api/health | jq .
 ```
 
-## 模块职责
+## 支持的数据源
 
-```
-dbx/
-├── cli/       # 产品入口：进程生命周期、配置、状态和日志
-├── service/   # Hono HTTP API：鉴权、请求边界、数据库协议桥接
-├── web/       # Next.js Web 客户端：面向人类的操作界面
-├── docker/    # 本地数据库开发环境
-└── docs/      # 架构、协议和需求文档
-```
+| 类型 | 接口 | 状态 |
+|---|---|---|
+| PostgreSQL | `POST /api/sql/postgres` | 已实现 |
+| MySQL | `POST /api/sql/mysql` | 已实现 |
+| SQL Server | `POST /api/sql/mssql` | 已实现 |
+| SQLite | `POST /api/sql/sqlite` | 已实现 |
+| Oracle | `POST /api/sql/oracle` | 已实现 |
+| Redis | `POST /api/redis/command` | 已实现 |
+| MongoDB | `POST /api/mongodb/command` | 已实现 |
+| Neo4j | `POST /api/neo4j/cypher` | 已实现 |
+| Elasticsearch | `POST /api/elasticsearch/request` | 已实现 |
+| HBase | `POST /api/hbase/action` | 已实现 |
+| Milvus | `POST /api/milvus/action` | 已实现 |
+| Kafka | `POST /api/mq/kafka/{admin,message}` | 已实现 |
+| RabbitMQ | `POST /api/mq/rabbitmq/{admin,message}` | 已实现 |
+| RocketMQ | `POST /api/mq/rocketmq/{admin,message}` | 已实现 |
 
-- `cli/` 不实现数据库业务，通过统一契约启动和管理 Service/Web。
-- `service/` 不保存用户项目和查询历史，只提供 Agent 与 Web 共用的数据库能力。
-- `web/` 可使用 localStorage / IndexedDB 保存人类用户的连接、历史和界面偏好。
-- 数据库差异在 Service driver 与 Web adapter/dialect 中隔离。
-
-## 当前状态
-
-已具备：
-
-- Service 已提供五种数据库的 `POST /api/{dbType}/sql` 和健康检查。
-- Web 已具备连接管理、对象浏览、SQL 编辑、查询历史和结果导出等能力。
-- Service 与 Web 当前仍需分别启动。
-
-尚未完成：
-
-- 现有 CLI 是早期客户端，接口已失配，尚不能作为 Service/Web 启动器。
-- 缺少 Linux 安装包、统一配置、进程管理、日志管理和跨平台验证。
-- Agent API 还需补齐请求校验、统一错误、能力发现、审计及生产安全边界。
-
-当前首要工作是重构 CLI，使其成为唯一部署与运行入口，而不是继续扩展旧 CLI 客户端命令。
+完整 API 文档见 [service/API.md](service/API.md)，Agent Skill 文档见 [skill/db-post.md](skill/db-post.md)。
 
 ## 开发
 
-当前开发模式仍需分别启动：
-
 ```bash
-cd service && pnpm install && pnpm dev
-cd web && pnpm install && pnpm dev
+# 启动本地数据库（按需选择）
+cd docker/postgres && docker compose up -d
+cd docker/mysql && docker compose up -d
+
+# 安装依赖（在 service 目录）
+cd service && pnpm install
+
+# 启动 Service 开发模式（在根目录或 service 目录均可）
+pnpm dev          # 根目录
+cd service && pnpm dev  # service 目录
+
+# 构建（产物输出到根目录 dist/）
+pnpm build
+
+# 打包预览
+npm pack --dry-run
 ```
 
-Service 默认监听 `http://localhost:3901`，Web 默认访问 `http://localhost:5000`。生产部署方式以 CLI 集成完成后的文档为准。
+## 路线图
+
+- [ ] CLI 子命令：`db-post serve`、`db-post status`、`db-post stop`、`db-post logs`
+- [ ] 统一配置文件和环境变量管理
+- [ ] npm 发布和 `install.sh` 验证
+- [ ] Web UI 集成（由 CLI 统一启动）
+- [ ] Linux 安装包（deb/rpm/apk）
+- [ ] 审计日志和操作记录
+- [ ] TLS 支持
 
 ## License
 

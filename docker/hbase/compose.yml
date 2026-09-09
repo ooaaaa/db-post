@@ -1,0 +1,17 @@
+# HBase standalone + REST Gateway
+# dajobe/hbase 仅有 amd64，M 芯片 Mac 通过 Rosetta 模拟运行
+services:
+  hbase:
+    image: dajobe/hbase:latest
+    platform: linux/amd64
+    container_name: dbx-hbase
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "8085:8085"
+      - "16010:16010"
+      - "16020:16020"
+      - "16030:16030"
+      - "2181:2181"
+    volumes:
+      - ./data:/data

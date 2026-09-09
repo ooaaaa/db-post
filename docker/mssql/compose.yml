@@ -1,0 +1,13 @@
+# arm64 macOS 使用 Azure SQL Edge 替代
+services:
+  mssql:
+    image: mcr.microsoft.com/azure-sql-edge:latest
+    container_name: dbx-mssql
+    restart: unless-stopped
+    ports:
+      - "1433:1433"
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Dbx@Test123"
+    volumes:
+      - ./data:/var/opt/mssql
