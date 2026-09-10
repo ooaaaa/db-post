@@ -1,8 +1,9 @@
 /**
  * SQLite 驱动
- * 注意：better-sqlite3 是同步 API，这里包装为 async 保持接口统一
+ * 使用 Node.js 22+ 内置 node:sqlite 模块，无需原生编译
  */
 
+import { DatabaseSync } from 'node:sqlite'
 import type { DbDriver, QueryResult } from './types'
 import { QueryError, DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT } from './types'
 
@@ -18,27 +19,33 @@ export const sqliteDriver: DbDriver = {
     _timeout = DEFAULT_TIMEOUT,
     maxRows = DEFAULT_MAX_ROWS,
   ): Promise<QueryResult> {
-    const Database = (await import('better-sqlite3')).default
     const params = connection as unknown as SQLiteConnectionParams
 
     const start = Date.now()
     const dbPath = params.mode === 'memory' ? ':memory:' : params.path
     console.log(`[SQLite] ${dbPath} -> ${sql.slice(0, 100)}${sql.length > 100 ? '...' : ''}`)
 
-    let db: InstanceType<typeof Database> | null = null
+    let db: DatabaseSync | null = null
     try {
-      db = new Database(dbPath, {
-        readonly: params.mode === 'readonly',
-        timeout: 5000,
+      db = new DatabaseSync(dbPath, {
+        readOnly: params.mode === 'readonly',
       })
 
       const stmt = db.prepare(sql)
 
-      // 判断是否为返回数据的语句
-      if (stmt.reader) {
+      // 尝试作为查询语句执行；node:sqlite 没有 stmt.reader 属性，
+      // 通过 stmt.get() 的行为或 SQL 前缀判断语句类型
+      const sqlTrimmed = sql.trimStart().toUpperCase()
+      const isQuery = sqlTrimmed.startsWith('SELECT')
+        || sqlTrimmed.startsWith('WITH')
+        || sqlTrimmed.startsWith('PRAGMA')
+        || sqlTrimmed.startsWith('EXPLAIN')
+
+      if (isQuery) {
         const rows = stmt.all() as Record<string, unknown>[]
         const elapsed = Date.now() - start
-        const columns = stmt.columns().map((c) => ({ name: c.name, dataType: c.type || 'TEXT' }))
+        const columnsMeta = stmt.columns()
+        const columns = columnsMeta.map((c) => ({ name: c.name, dataType: c.type || 'TEXT' }))
 
         const totalFetched = rows.length
         const truncated = totalFetched > maxRows
@@ -59,15 +66,16 @@ export const sqliteDriver: DbDriver = {
         // DML 语句
         const info = stmt.run()
         const elapsed = Date.now() - start
-        console.log(`[SQLite] OK affected ${info.changes} rows, ${elapsed}ms`)
+        const changes = Number(info.changes)
+        console.log(`[SQLite] OK affected ${changes} rows, ${elapsed}ms`)
         return {
           columns: [],
           rows: [],
-          rowCount: info.changes,
+          rowCount: changes,
           totalFetched: 0,
           truncated: false,
           duration: elapsed,
-          message: `影响 ${info.changes} 行`,
+          message: `影响 ${changes} 行`,
         }
       }
     } catch (err: unknown) {

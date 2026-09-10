@@ -1,9 +1,9 @@
 #!/bin/sh
 # DBX 一键安装脚本
-# 用法: curl -fsSL https://raw.githubusercontent.com/xxx/dbx/main/install.sh | sh
+# 用法: curl -fsSL https://raw.githubusercontent.com/ooaaaa/db-post/main/install.sh | sh
 #
 # 支持: Linux (x64/arm64, glibc/musl), macOS (x64/arm64)
-# 步骤: 检测系统 -> 安装基础工具 -> 选择镜像源 -> 安装 Node.js -> 安装 DBX -> 安装 cloudflared
+# 步骤: 检测系统 -> 选择系统包镜像 -> 安装基础工具 -> 选择应用镜像 -> 安装 Node.js -> 安装 DBX -> 安装 cloudflared
 set -e
 
 # ============================================================
@@ -11,7 +11,7 @@ set -e
 # ============================================================
 
 DBX_HOME="${DBX_HOME:-$HOME/.dbx}"
-NODE_VERSION="20.19.2"
+NODE_VERSION="22.23.2"
 DBX_PACKAGE="db-post"
 CLOUDFLARED_VERSION="latest"
 
@@ -101,12 +101,42 @@ detect_sudo() {
 
 pkg_install() {
   case "$PKG_MGR" in
-    apt)     $SUDO apt-get update -qq && $SUDO apt-get install -y -qq "$@" ;;
-    dnf)     $SUDO dnf install -y -q "$@" ;;
-    yum)     $SUDO yum install -y -q "$@" ;;
-    apk)     $SUDO apk add --no-cache "$@" ;;
-    brew)    brew install "$@" ;;
-    pacman)  $SUDO pacman -S --noconfirm --needed "$@" ;;
+    apt)
+      if [ -n "$APT_SOURCELIST" ]; then
+        $SUDO apt-get \
+          -o "Dir::Etc::sourcelist=$APT_SOURCELIST" \
+          -o "Dir::Etc::sourceparts=$APT_SOURCEPARTS" update -qq &&
+          $SUDO apt-get \
+            -o "Dir::Etc::sourcelist=$APT_SOURCELIST" \
+            -o "Dir::Etc::sourceparts=$APT_SOURCEPARTS" install -y -qq "$@"
+      else
+        $SUDO apt-get update -qq && $SUDO apt-get install -y -qq "$@"
+      fi
+      ;;
+    dnf)     $SUDO dnf install -y -q --setopt=fastestmirror=True "$@" ;;
+    yum)     $SUDO yum install -y -q --setopt=fastestmirror=True "$@" ;;
+    apk)
+      if [ -n "$APK_REPOSITORIES_FILE" ]; then
+        $SUDO apk add --no-cache --repositories-file "$APK_REPOSITORIES_FILE" "$@"
+      else
+        $SUDO apk add --no-cache "$@"
+      fi
+      ;;
+    brew)
+      if [ -n "$HOMEBREW_API_DOMAIN" ] && [ -n "$HOMEBREW_BOTTLE_DOMAIN" ]; then
+        HOMEBREW_API_DOMAIN="$HOMEBREW_API_DOMAIN" \
+          HOMEBREW_BOTTLE_DOMAIN="$HOMEBREW_BOTTLE_DOMAIN" brew install "$@"
+      else
+        brew install "$@"
+      fi
+      ;;
+    pacman)
+      if [ -n "$PACMAN_CONFIG" ]; then
+        $SUDO pacman --config "$PACMAN_CONFIG" -S --noconfirm --needed "$@"
+      else
+        $SUDO pacman -S --noconfirm --needed "$@"
+      fi
+      ;;
     zypper)  $SUDO zypper install -y "$@" ;;
     none)    fail "没有可用的包管理器，请手动安装: $*" ;;
   esac
@@ -146,21 +176,7 @@ install_prerequisites() {
     fi
   fi
 
-  # 编译工具（用于 better-sqlite3 等原生模块，非必须）
-  if [ "$OS" = "linux" ]; then
-    if ! command -v make >/dev/null 2>&1 || ! command -v gcc >/dev/null 2>&1; then
-      info "安装编译工具（用于可选的原生模块）..."
-      case "$PKG_MGR" in
-        apt)     pkg_install build-essential python3 || warn "编译工具安装失败，SQLite 等原生模块可能不可用" ;;
-        dnf)     pkg_install gcc gcc-c++ make python3 || warn "编译工具安装失败" ;;
-        yum)     pkg_install gcc gcc-c++ make python3 || warn "编译工具安装失败" ;;
-        apk)     pkg_install build-base python3 || warn "编译工具安装失败" ;;
-        pacman)  pkg_install base-devel python || warn "编译工具安装失败" ;;
-        zypper)  pkg_install gcc gcc-c++ make python3 || warn "编译工具安装失败" ;;
-        *)       warn "无法自动安装编译工具" ;;
-      esac
-    fi
-  fi
+  # 所有依赖均为纯 JS，无需编译工具链
 
   ok "基础工具就绪"
 }
@@ -192,69 +208,256 @@ download() {
 # 镜像源探测
 # ============================================================
 
-# 测量下载一个小文件的耗时（毫秒），超时返回 99999
+# 测量 URL 响应耗时（毫秒），失败返回 99999
 probe_url() {
   local url="$1"
-  local start end elapsed
+  local curl_time start end
+
   if command -v curl >/dev/null 2>&1; then
-    start=$(date +%s%N 2>/dev/null || echo 0)
-    if curl -sf --connect-timeout 3 --max-time 5 "$url" >/dev/null 2>&1; then
-      end=$(date +%s%N 2>/dev/null || echo 0)
-      if [ "$start" != "0" ] && [ "$end" != "0" ]; then
-        elapsed=$(( (end - start) / 1000000 ))
-        echo "$elapsed"
-        return
-      fi
-      echo "1"
+    if curl_time=$(curl -fsSIL --connect-timeout 3 --max-time 8 -o /dev/null -w '%{time_total}' "$url" 2>/dev/null); then
+      awk -v seconds="$curl_time" 'BEGIN { printf "%.0f\n", seconds * 1000 }'
+      return
+    fi
+  elif command -v wget >/dev/null 2>&1; then
+    start=$(date +%s)
+    if wget -q --spider --timeout=8 "$url" 2>/dev/null; then
+      end=$(date +%s)
+      echo $(( (end - start) * 1000 + 1 ))
       return
     fi
   fi
+
   echo "99999"
 }
 
+# 候选格式: 名称|下载根地址|探测地址
+select_mirror() {
+  local category="$1"
+  shift
+  local candidate name remainder url probe elapsed
+  local best_name="" best_url="" best_time="99999"
+
+  SELECTED_MIRROR=""
+  for candidate in "$@"; do
+    name=${candidate%%|*}
+    remainder=${candidate#*|}
+    url=${remainder%%|*}
+    probe=${remainder#*|}
+    elapsed=$(probe_url "$probe")
+    if [ "$elapsed" -lt "$best_time" ] 2>/dev/null; then
+      best_name="$name"
+      best_url="$url"
+      best_time="$elapsed"
+    fi
+  done
+
+  if [ -z "$best_url" ]; then
+    warn "$category 没有可用镜像"
+    return 1
+  fi
+
+  SELECTED_MIRROR="$best_url"
+  info "$category 镜像: $best_name (${best_time}ms)"
+}
+
+read_os_release() {
+  DISTRO_ID=$(sed -n 's/^ID=//p' /etc/os-release 2>/dev/null | head -1 | tr -d '"')
+  DISTRO_CODENAME=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | head -1 | tr -d '"')
+}
+
+rewrite_apt_source() {
+  local source_file="$1"
+  local output_file="${source_file}.tmp"
+
+  case "$DISTRO_ID" in
+    ubuntu)
+      sed \
+        -e "s#http[s]*://archive\.ubuntu\.com/ubuntu#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://security\.ubuntu\.com/ubuntu#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://ports\.ubuntu\.com/ubuntu-ports#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.tuna\.tsinghua\.edu\.cn/ubuntu-ports#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.tuna\.tsinghua\.edu\.cn/ubuntu#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.ustc\.edu\.cn/ubuntu-ports#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.ustc\.edu\.cn/ubuntu#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.aliyun\.com/ubuntu-ports#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.aliyun\.com/ubuntu#$SYSTEM_MIRROR#g" \
+        "$source_file" > "$output_file"
+      ;;
+    debian)
+      sed \
+        -e "s#http[s]*://deb\.debian\.org/debian-security#${SYSTEM_MIRROR}-security#g" \
+        -e "s#http[s]*://security\.debian\.org/debian-security#${SYSTEM_MIRROR}-security#g" \
+        -e "s#http[s]*://deb\.debian\.org/debian#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.tuna\.tsinghua\.edu\.cn/debian#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.ustc\.edu\.cn/debian#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.aliyun\.com/debian#$SYSTEM_MIRROR#g" \
+        -e "s#http[s]*://mirrors\.edge\.kernel\.org/debian#$SYSTEM_MIRROR#g" \
+        "$source_file" > "$output_file"
+      ;;
+  esac
+
+  mv "$output_file" "$source_file"
+}
+prepare_apt_mirror() {
+  local source_file
+  read_os_release
+  rm -rf "${DBX_HOME}/tmp/apt"
+  mkdir -p "${DBX_HOME}/tmp/apt/sources.list.d"
+
+  case "$DISTRO_ID" in
+    ubuntu)
+      local ubuntu_path="ubuntu"
+      local official_ubuntu="https://archive.ubuntu.com/ubuntu"
+      if [ "$ARCH" = "arm64" ]; then
+        ubuntu_path="ubuntu-ports"
+        official_ubuntu="https://ports.ubuntu.com/ubuntu-ports"
+      fi
+      select_mirror "APT" \
+        "官方|${official_ubuntu}|${official_ubuntu}/dists/${DISTRO_CODENAME}/Release" \
+        "TUNA|https://mirrors.tuna.tsinghua.edu.cn/${ubuntu_path}|https://mirrors.tuna.tsinghua.edu.cn/${ubuntu_path}/dists/${DISTRO_CODENAME}/Release" \
+        "USTC|https://mirrors.ustc.edu.cn/${ubuntu_path}|https://mirrors.ustc.edu.cn/${ubuntu_path}/dists/${DISTRO_CODENAME}/Release" \
+        "Aliyun|https://mirrors.aliyun.com/${ubuntu_path}|https://mirrors.aliyun.com/${ubuntu_path}/dists/${DISTRO_CODENAME}/Release" \
+        "Kernel.org|https://mirrors.edge.kernel.org/ubuntu|https://mirrors.edge.kernel.org/ubuntu/dists/${DISTRO_CODENAME}/Release" || return
+      ;;
+    debian)
+      select_mirror "APT" \
+        "官方 CDN|https://deb.debian.org/debian|https://deb.debian.org/debian/dists/${DISTRO_CODENAME}/Release" \
+        "TUNA|https://mirrors.tuna.tsinghua.edu.cn/debian|https://mirrors.tuna.tsinghua.edu.cn/debian/dists/${DISTRO_CODENAME}/Release" \
+        "USTC|https://mirrors.ustc.edu.cn/debian|https://mirrors.ustc.edu.cn/debian/dists/${DISTRO_CODENAME}/Release" \
+        "Aliyun|https://mirrors.aliyun.com/debian|https://mirrors.aliyun.com/debian/dists/${DISTRO_CODENAME}/Release" \
+        "Kernel.org|https://mirrors.edge.kernel.org/debian|https://mirrors.edge.kernel.org/debian/dists/${DISTRO_CODENAME}/Release" || return
+      ;;
+    *)
+      info "APT 发行版 ${DISTRO_ID:-unknown} 保留现有软件源"
+      return
+      ;;
+  esac
+
+  SYSTEM_MIRROR="$SELECTED_MIRROR"
+  APT_SOURCELIST="${DBX_HOME}/tmp/apt/sources.list"
+  APT_SOURCEPARTS="${DBX_HOME}/tmp/apt/sources.list.d"
+  if [ -f /etc/apt/sources.list ]; then
+    cp /etc/apt/sources.list "$APT_SOURCELIST"
+    rewrite_apt_source "$APT_SOURCELIST"
+  else
+    : > "$APT_SOURCELIST"
+  fi
+
+  for source_file in /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+    [ -f "$source_file" ] || continue
+    cp "$source_file" "$APT_SOURCEPARTS/"
+    rewrite_apt_source "$APT_SOURCEPARTS/$(basename "$source_file")"
+  done
+}
+
+prepare_apk_mirror() {
+  read_os_release
+  local alpine_version apk_arch
+  alpine_version="v$(echo "$DISTRO_CODENAME" | sed 's/^v//' | cut -d. -f1,2)"
+  [ "$ARCH" = "arm64" ] && apk_arch="aarch64" || apk_arch="x86_64"
+  if [ "$alpine_version" = "v" ]; then
+    alpine_version="v$(sed -n 's/^VERSION_ID=//p' /etc/os-release | tr -d '"' | cut -d. -f1,2)"
+  fi
+
+  select_mirror "APK" \
+    "官方 CDN|https://dl-cdn.alpinelinux.org/alpine|https://dl-cdn.alpinelinux.org/alpine/${alpine_version}/main/${apk_arch}/APKINDEX.tar.gz" \
+    "TUNA|https://mirrors.tuna.tsinghua.edu.cn/alpine|https://mirrors.tuna.tsinghua.edu.cn/alpine/${alpine_version}/main/${apk_arch}/APKINDEX.tar.gz" \
+    "USTC|https://mirrors.ustc.edu.cn/alpine|https://mirrors.ustc.edu.cn/alpine/${alpine_version}/main/${apk_arch}/APKINDEX.tar.gz" \
+    "Aliyun|https://mirrors.aliyun.com/alpine|https://mirrors.aliyun.com/alpine/${alpine_version}/main/${apk_arch}/APKINDEX.tar.gz" \
+    "Kernel.org|https://mirrors.edge.kernel.org/alpine|https://mirrors.edge.kernel.org/alpine/${alpine_version}/main/${apk_arch}/APKINDEX.tar.gz" || return
+
+  APK_REPOSITORIES_FILE="${DBX_HOME}/tmp/apk-repositories"
+  printf '%s\n%s\n' \
+    "${SELECTED_MIRROR}/${alpine_version}/main" \
+    "${SELECTED_MIRROR}/${alpine_version}/community" > "$APK_REPOSITORIES_FILE"
+}
+
+prepare_brew_mirror() {
+  local brew_api_default="https://formulae.brew.sh/api"
+  local brew_bottle_default="https://ghcr.io/v2/homebrew/core"
+
+  select_mirror "Homebrew API" \
+    "官方|$brew_api_default|$brew_api_default/formula.jws.json" \
+    "TUNA|https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api|https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api/formula.jws.json" \
+    "USTC|https://mirrors.ustc.edu.cn/homebrew-bottles/api|https://mirrors.ustc.edu.cn/homebrew-bottles/api/formula.jws.json" \
+    "SJTU|https://mirror.sjtu.edu.cn/homebrew-bottles/api|https://mirror.sjtu.edu.cn/homebrew-bottles/api/formula.jws.json" || return
+  HOMEBREW_API_DOMAIN="$SELECTED_MIRROR"
+
+  select_mirror "Homebrew Bottle" \
+    "官方|$brew_bottle_default|$brew_api_default/formula.jws.json" \
+    "TUNA|https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles|https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles/api/formula.jws.json" \
+    "USTC|https://mirrors.ustc.edu.cn/homebrew-bottles|https://mirrors.ustc.edu.cn/homebrew-bottles/api/formula.jws.json" \
+    "SJTU|https://mirror.sjtu.edu.cn/homebrew-bottles|https://mirror.sjtu.edu.cn/homebrew-bottles/api/formula.jws.json" || return
+  HOMEBREW_BOTTLE_DOMAIN="$SELECTED_MIRROR"
+}
+prepare_pacman_mirror() {
+  if [ "$ARCH" != "x64" ]; then
+    info "Pacman ARM 使用发行版已配置的镜像列表"
+    return
+  fi
+
+  select_mirror "Pacman" \
+    "Kernel.org|https://mirrors.edge.kernel.org/archlinux|https://mirrors.edge.kernel.org/archlinux/core/os/x86_64/core.db" \
+    "TUNA|https://mirrors.tuna.tsinghua.edu.cn/archlinux|https://mirrors.tuna.tsinghua.edu.cn/archlinux/core/os/x86_64/core.db" \
+    "USTC|https://mirrors.ustc.edu.cn/archlinux|https://mirrors.ustc.edu.cn/archlinux/core/os/x86_64/core.db" \
+    "Aliyun|https://mirrors.aliyun.com/archlinux|https://mirrors.aliyun.com/archlinux/core/os/x86_64/core.db" || return
+
+  PACMAN_CONFIG="${DBX_HOME}/tmp/pacman.conf"
+  PACMAN_MIRRORLIST="${DBX_HOME}/tmp/pacman-mirrorlist"
+  cp /etc/pacman.conf "$PACMAN_CONFIG"
+  printf 'Server = %s/$repo/os/$arch\n' "$SELECTED_MIRROR" > "$PACMAN_MIRRORLIST"
+  sed "s#/etc/pacman.d/mirrorlist#$PACMAN_MIRRORLIST#g" "$PACMAN_CONFIG" > "${PACMAN_CONFIG}.tmp"
+  mv "${PACMAN_CONFIG}.tmp" "$PACMAN_CONFIG"
+}
+
+prepare_system_mirror() {
+  info "探测系统包镜像..."
+  mkdir -p "${DBX_HOME}/tmp"
+  case "$PKG_MGR" in
+    apt) prepare_apt_mirror ;;
+    apk) prepare_apk_mirror ;;
+    brew) prepare_brew_mirror ;;
+    dnf|yum)
+      info "${PKG_MGR} 使用发行版全球 Metalink/MirrorList，并启用 fastestmirror 实测国内外镜像"
+      ;;
+    pacman) prepare_pacman_mirror ;;
+    zypper)
+      info "zypper 使用发行版全球 MirrorCache 实测国内外镜像"
+      ;;
+    none) ;;
+  esac
+}
+
 probe_mirrors() {
-  info "探测镜像源网络..."
+  info "探测应用下载镜像..."
 
-  # Node.js 二进制镜像
-  local taobao_node="https://npmmirror.com/mirrors/node"
-  local official_node="https://nodejs.org/dist"
+  select_mirror "Node.js" \
+    "官方|https://nodejs.org/dist|https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" \
+    "npmmirror|https://npmmirror.com/mirrors/node|https://npmmirror.com/mirrors/node/v${NODE_VERSION}/SHASUMS256.txt" \
+    "华为云|https://repo.huaweicloud.com/nodejs|https://repo.huaweicloud.com/nodejs/v${NODE_VERSION}/SHASUMS256.txt" \
+    "dotsrc|https://mirrors.dotsrc.org/nodejs/release|https://mirrors.dotsrc.org/nodejs/release/v${NODE_VERSION}/SHASUMS256.txt" \
+    || fail "没有可用的 Node.js 下载源"
+  NODE_MIRROR="$SELECTED_MIRROR"
 
-  local t1 t2
-  t1=$(probe_url "$taobao_node/v${NODE_VERSION}/SHASUMS256.txt")
-  t2=$(probe_url "$official_node/v${NODE_VERSION}/SHASUMS256.txt")
+  select_mirror "npm" \
+    "官方|https://registry.npmjs.org|https://registry.npmjs.org/hono/latest" \
+    "npmmirror|https://registry.npmmirror.com|https://registry.npmmirror.com/hono/latest" \
+    "腾讯云|https://mirrors.cloud.tencent.com/npm|https://mirrors.cloud.tencent.com/npm/hono/latest" \
+    "Yarn Registry|https://registry.yarnpkg.com|https://registry.yarnpkg.com/hono/latest" \
+    || fail "没有可用的 npm Registry"
+  NPM_MIRROR="$SELECTED_MIRROR"
 
-  if [ "$t1" -lt "$t2" ] 2>/dev/null; then
-    NODE_MIRROR="$taobao_node"
-    info "Node.js 镜像: npmmirror (${t1}ms)"
-  else
-    NODE_MIRROR="$official_node"
-    info "Node.js 镜像: 官方 (${t2}ms)"
-  fi
-
-  # npm registry
-  local taobao_npm="https://registry.npmmirror.com"
-  local official_npm="https://registry.npmjs.org"
-
-  t1=$(probe_url "$taobao_npm/hono/latest")
-  t2=$(probe_url "$official_npm/hono/latest")
-
-  if [ "$t1" -lt "$t2" ] 2>/dev/null; then
-    NPM_MIRROR="$taobao_npm"
-    info "npm 镜像: npmmirror (${t1}ms)"
-  else
-    NPM_MIRROR="$official_npm"
-    info "npm 镜像: 官方 (${t2}ms)"
-  fi
-
-  # cloudflared 下载源
-  CF_MIRROR="https://github.com/cloudflare/cloudflared/releases/latest/download"
-  t1=$(probe_url "https://npmmirror.com/mirrors/cloudflared/latest/VERSION")
-  if [ "$t1" -lt 5000 ] 2>/dev/null; then
-    CF_MIRROR="https://npmmirror.com/mirrors/cloudflared/latest"
-    info "cloudflared 镜像: npmmirror"
-  else
-    info "cloudflared 镜像: GitHub"
-  fi
+  local cf_platform="linux"
+  local cf_arch="amd64"
+  [ "$OS" = "darwin" ] && cf_platform="darwin"
+  [ "$ARCH" = "arm64" ] && cf_arch="arm64"
+  local cf_probe="cloudflared-${cf_platform}-${cf_arch}"
+  [ "$OS" = "darwin" ] && cf_probe="${cf_probe}.tgz"
+  select_mirror "cloudflared" \
+    "GitHub|https://github.com/cloudflare/cloudflared/releases/latest/download|https://github.com/cloudflare/cloudflared/releases/latest/download/${cf_probe}" \
+    "npmmirror|https://npmmirror.com/mirrors/cloudflared/latest|https://npmmirror.com/mirrors/cloudflared/latest/${cf_probe}" \
+    || warn "没有可用的 cloudflared 下载源，将跳过安装"
+  CF_MIRROR="${SELECTED_MIRROR:-}"
 
   ok "镜像源探测完成"
 }
@@ -269,19 +472,24 @@ install_nodejs() {
   if command -v node >/dev/null 2>&1; then
     local current_version
     current_version=$(node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1)
-    if [ "$current_version" -ge 20 ] 2>/dev/null; then
+    if [ "$current_version" -ge 22 ] 2>/dev/null; then
       ok "Node.js $(node --version) 已安装"
       return
     fi
-    warn "Node.js 版本过低 ($(node --version))，需要 >= v20"
+    warn "Node.js 版本过低 ($(node --version))，需要 >= v22"
   fi
 
-  # Alpine (musl) 使用系统包管理器
+  # Alpine (musl) 使用系统包管理器（Alpine 3.21+ 提供 Node.js 22）
   if [ "$LIBC" = "musl" ] && [ "$PKG_MGR" = "apk" ]; then
     info "Alpine 系统，使用 apk 安装 Node.js..."
     pkg_install nodejs npm
-    ok "Node.js $(node --version) 已安装 (apk)"
-    return
+    local apk_node_ver
+    apk_node_ver=$(node --version 2>/dev/null | sed 's/^v//' | cut -d. -f1)
+    if [ "$apk_node_ver" -ge 22 ] 2>/dev/null; then
+      ok "Node.js $(node --version) 已安装 (apk)"
+      return
+    fi
+    warn "apk 提供的 Node.js $(node --version) 版本过低，改用预编译包..."
   fi
 
   # 其他系统使用预编译包
@@ -315,9 +523,7 @@ ENVEOF
 # ============================================================
 
 setup_npm_mirror() {
-  info "配置 npm 镜像: ${NPM_MIRROR}"
-  npm config set registry "$NPM_MIRROR" 2>/dev/null || true
-  ok "npm 镜像已配置"
+  info "npm 安装使用镜像: ${NPM_MIRROR}"
 }
 
 # ============================================================
@@ -327,18 +533,18 @@ setup_npm_mirror() {
 install_dbx() {
   info "安装 DBX Service..."
 
-  # 全局安装
-  npm install -g "$DBX_PACKAGE" --loglevel=warn 2>&1 || {
+  # 仅本次安装使用测速选出的 Registry，不修改用户 npm 配置。
+  npm install -g "$DBX_PACKAGE" --registry="$NPM_MIRROR" --loglevel=warn 2>&1 || {
     warn "全局安装失败，尝试安装到 ${DBX_HOME}..."
     mkdir -p "${DBX_HOME}/lib"
-    npm install --prefix "${DBX_HOME}/lib" "$DBX_PACKAGE" --loglevel=warn 2>&1 || fail "DBX 安装失败"
+    npm install --prefix "${DBX_HOME}/lib" "$DBX_PACKAGE" --registry="$NPM_MIRROR" --loglevel=warn 2>&1 || fail "DBX 安装失败"
 
     # 创建启动脚本
-    cat > "${DBX_HOME}/bin/dbx" << BINEOF
+    cat > "${DBX_HOME}/bin/db-post" << BINEOF
 #!/bin/sh
 exec node "${DBX_HOME}/lib/node_modules/db-post/dist/index.js" "\$@"
 BINEOF
-    chmod +x "${DBX_HOME}/bin/dbx"
+    chmod +x "${DBX_HOME}/bin/db-post"
   }
 
   ok "DBX Service 已安装"
@@ -353,6 +559,11 @@ install_cloudflared() {
 
   if command -v cloudflared >/dev/null 2>&1; then
     ok "cloudflared $(cloudflared --version 2>&1 | head -1) 已安装"
+    return
+  fi
+
+  if [ -z "$CF_MIRROR" ]; then
+    skip "没有可用的 cloudflared 下载源"
     return
   fi
 
@@ -424,10 +635,10 @@ verify_install() {
   echo "  source ${DBX_HOME}/env.sh"
   echo ""
   echo "  # 启动服务（设置自定义 Token）"
-  echo "  DBX_TOKEN='your-strong-token' dbx serve"
+  echo "  DBX_TOKEN='your-strong-token' db-post"
   echo ""
   echo "  # 关闭穿透"
-  echo "  DBX_TUNNEL=0 DBX_TOKEN='your-token' dbx serve"
+  echo "  DBX_TUNNEL=0 DBX_TOKEN='your-token' db-post"
   echo ""
 }
 
@@ -447,6 +658,9 @@ main() {
   detect_libc
   detect_pkg_mgr
   detect_sudo
+
+  echo ""
+  prepare_system_mirror
 
   echo ""
   install_prerequisites
