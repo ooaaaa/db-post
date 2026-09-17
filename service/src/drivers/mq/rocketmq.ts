@@ -4,8 +4,8 @@
  * RocketMQ Dashboard 或 rocketmq-externals 提供 HTTP 接口
  */
 
-import type { MqDriver } from './types'
-import { MqError } from './types'
+import type { MqDriver } from './types.js'
+import { MqError } from './types.js'
 
 interface RocketMQConnectionParams {
   namesrvAddr: string

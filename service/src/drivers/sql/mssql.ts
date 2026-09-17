@@ -2,8 +2,8 @@
  * SQL Server 驱动
  */
 
-import type { DbDriver, QueryResult } from './types'
-import { QueryError, DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT } from './types'
+import type { DbDriver, QueryResult } from './types.js'
+import { QueryError, DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT } from './types.js'
 
 interface MSSQLConnectionParams {
   host: string

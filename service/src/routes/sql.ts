@@ -4,8 +4,8 @@
  */
 
 import { Hono } from 'hono'
-import { getDriver, QueryError } from '../drivers/sql'
-import { ok, fail } from '../lib/response'
+import { getDriver, QueryError } from '../drivers/sql/index.js'
+import { ok, fail } from '../lib/response.js'
 
 export const sqlRoutes = new Hono()
 

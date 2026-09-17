@@ -5,8 +5,8 @@
  */
 
 import { Hono } from 'hono'
-import { getMqDriver, MqError } from '../drivers/mq'
-import { ok, fail } from '../lib/response'
+import { getMqDriver, MqError } from '../drivers/mq/index.js'
+import { ok, fail } from '../lib/response.js'
 
 export const mqRoutes = new Hono()
 

@@ -3,15 +3,15 @@
  * 所有驱动均为纯 JS 实现，无原生编译依赖
  */
 
-import type { DbType, DbDriver } from './types'
-export type { DbType, DbDriver, QueryResult } from './types'
-export { QueryError, DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT } from './types'
+import type { DbType, DbDriver } from './types.js'
+export type { DbType, DbDriver, QueryResult } from './types.js'
+export { QueryError, DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT } from './types.js'
 
-import { postgresDriver } from './postgres'
-import { mysqlDriver } from './mysql'
-import { mssqlDriver } from './mssql'
-import { sqliteDriver } from './sqlite'
-import { oracleDriver } from './oracle'
+import { postgresDriver } from './postgres.js'
+import { mysqlDriver } from './mysql.js'
+import { mssqlDriver } from './mssql.js'
+import { sqliteDriver } from './sqlite.js'
+import { oracleDriver } from './oracle.js'
 
 const drivers: Record<string, DbDriver> = {
   postgres: postgresDriver,

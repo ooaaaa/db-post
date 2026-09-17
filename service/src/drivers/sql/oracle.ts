@@ -2,8 +2,8 @@
  * Oracle 驱动（Thin 模式，无需 Instant Client）
  */
 
-import type { DbDriver, QueryResult } from './types'
-import { QueryError, DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT } from './types'
+import type { DbDriver, QueryResult } from './types.js'
+import { QueryError, DEFAULT_MAX_ROWS, DEFAULT_TIMEOUT } from './types.js'
 
 interface OracleConnectionParams {
   host: string

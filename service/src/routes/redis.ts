@@ -4,7 +4,7 @@
  */
 
 import { Hono } from 'hono'
-import { ok, fail } from '../lib/response'
+import { ok, fail } from '../lib/response.js'
 
 interface RedisConnectionParams {
   host: string

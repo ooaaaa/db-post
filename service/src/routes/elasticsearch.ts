@@ -5,7 +5,7 @@
  */
 
 import { Hono } from 'hono'
-import { ok, fail } from '../lib/response'
+import { ok, fail } from '../lib/response.js'
 
 interface ESConnectionParams {
   url: string

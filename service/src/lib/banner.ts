@@ -3,7 +3,7 @@
  * 打印所有可访问地址，方便用户复制
  */
 
-import { getLocalIPs } from './network'
+import { getLocalIPs } from './network.js'
 
 interface BannerOptions {
   port: number

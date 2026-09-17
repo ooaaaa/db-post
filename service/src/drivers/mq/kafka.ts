@@ -2,8 +2,8 @@
  * Kafka 驱动
  */
 
-import type { MqDriver } from './types'
-import { MqError } from './types'
+import type { MqDriver } from './types.js'
+import { MqError } from './types.js'
 
 interface KafkaConnectionParams {
   brokers: string

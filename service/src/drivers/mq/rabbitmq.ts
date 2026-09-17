@@ -3,8 +3,8 @@
  * 通过 Management HTTP API 操作
  */
 
-import type { MqDriver } from './types'
-import { MqError } from './types'
+import type { MqDriver } from './types.js'
+import { MqError } from './types.js'
 
 interface RabbitConnectionParams {
   url: string

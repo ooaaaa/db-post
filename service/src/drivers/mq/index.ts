@@ -2,13 +2,13 @@
  * MQ 驱动注册表
  */
 
-import type { MqType, MqDriver } from './types'
-export type { MqType, MqDriver } from './types'
-export { MqError } from './types'
+import type { MqType, MqDriver } from './types.js'
+export type { MqType, MqDriver } from './types.js'
+export { MqError } from './types.js'
 
-import { kafkaDriver } from './kafka'
-import { rabbitmqDriver } from './rabbitmq'
-import { rocketmqDriver } from './rocketmq'
+import { kafkaDriver } from './kafka.js'
+import { rabbitmqDriver } from './rabbitmq.js'
+import { rocketmqDriver } from './rocketmq.js'
 
 const drivers: Record<string, MqDriver> = {
   kafka: kafkaDriver,
