@@ -1,102 +1,128 @@
 /**
  * 关系型数据库统一路由
  * POST /api/sql/{dbType}
+ * POST /api/ping
  */
 
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
 import { getDriver, QueryError } from '../drivers/sql/index.js'
 import { ok, fail } from '../lib/response.js'
+import { parseBody } from '../lib/validate.js'
+import { sqlRequestSchema, pingRequestSchema, dbTypeSchema } from '../schemas/sql.js'
+import {
+  normalizeSql,
+  executeStatements,
+  pingSession,
+  wantsNdjson,
+  encodeNdjson,
+} from '../lib/sql-exec.js'
+import type { SqlSession } from '../drivers/sql/types.js'
+
+/** NDJSON 模式下的行数上限，与 maxRows 的上限一致 */
+const NDJSON_MAX_ROWS = 10000
 
 export const sqlRoutes = new Hono()
 
-// 新路由：POST /sql/:dbType
-sqlRoutes.post('/sql/:dbType', async (c) => {
-  const dbType = c.req.param('dbType')
-  const driver = getDriver(dbType)
+/** 连接测试：POST /api/ping */
+sqlRoutes.post('/ping', async (c) => {
+  const parsed = await parseBody(() => c.req.json(), pingRequestSchema)
+  if (!parsed.success) {
+    return fail(c, { code: 'VALIDATION_ERROR', message: parsed.message, details: parsed.details })
+  }
 
+  const { dbType, connection, timeout } = parsed.data
+  const driver = getDriver(dbType)
   if (!driver) {
     return fail(c, { code: 'UNSUPPORTED_TYPE', message: `不支持的数据库类型: ${dbType}` })
   }
 
-  let body: Record<string, unknown>
+  let session: SqlSession | null = null
   try {
-    body = await c.req.json()
-  } catch {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求体必须是合法的 JSON' })
-  }
-
-  const { connection, sql, timeout, maxRows } = body as {
-    connection?: Record<string, unknown>
-    sql?: string
-    timeout?: number
-    maxRows?: number
-  }
-
-  // 参数校验
-  const details: { field: string; message: string }[] = []
-  if (!connection || typeof connection !== 'object') details.push({ field: 'connection', message: '必填字段' })
-  if (!sql || typeof sql !== 'string') details.push({ field: 'sql', message: '必填字段' })
-  if (details.length > 0) {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求参数校验失败', details })
-  }
-
-  // 超时和行数限制参数
-  const queryTimeout = Math.min(Math.max(timeout ?? 30000, 1000), 300000)
-  const queryMaxRows = Math.min(Math.max(maxRows ?? 500, 1), 10000)
-
-  try {
-    const result = await driver.execute(connection!, sql!, queryTimeout, queryMaxRows)
+    session = await driver.openSession(connection as Record<string, unknown>, timeout ?? 30000)
+    const result = await pingSession(session, driver)
     return ok(c, result)
   } catch (err) {
-    if (err instanceof QueryError) {
-      return fail(c, { code: 'QUERY_ERROR', message: err.message, duration: err.duration })
-    }
-    const message = err instanceof Error ? err.message : String(err)
-    return fail(c, { code: 'INTERNAL_ERROR', message })
+    return failFromError(c, err)
+  } finally {
+    await session?.close()
   }
 })
 
-// 兼容旧路由：POST /:dbType/sql（过渡期保留）
-sqlRoutes.post('/:dbType/sql', async (c) => {
-  const dbType = c.req.param('dbType')
-  const driver = getDriver(dbType)
+/** 执行 SQL：POST /api/sql/{dbType} */
+sqlRoutes.post('/sql/:dbType', (c) => handleSql(c))
 
+/** 兼容旧路由：POST /api/{dbType}/sql（过渡期保留） */
+sqlRoutes.post('/:dbType/sql', (c) => handleSql(c))
+
+/** 两条路由共用的处理逻辑 */
+async function handleSql(c: Context) {
+  const rawDbType = c.req.param('dbType')
+  const dbTypeParsed = dbTypeSchema.safeParse(rawDbType)
+  if (!dbTypeParsed.success) {
+    return fail(c, { code: 'UNSUPPORTED_TYPE', message: `不支持的数据库类型: ${rawDbType}` })
+  }
+  const dbType = dbTypeParsed.data
+
+  const driver = getDriver(dbType)
   if (!driver) {
     return fail(c, { code: 'UNSUPPORTED_TYPE', message: `不支持的数据库类型: ${dbType}` })
   }
 
-  let body: Record<string, unknown>
+  const parsed = await parseBody(() => c.req.json(), sqlRequestSchema(dbType))
+  if (!parsed.success) {
+    return fail(c, { code: 'VALIDATION_ERROR', message: parsed.message, details: parsed.details })
+  }
+
+  const { connection, sql, timeout, maxRows, transaction } = parsed.data
+  const statements = normalizeSql(sql)
+  const streaming = wantsNdjson(c.req.header('Accept'))
+  const effectiveMaxRows = streaming ? NDJSON_MAX_ROWS : (maxRows ?? 500)
+
+  let session: SqlSession | null = null
   try {
-    body = await c.req.json()
-  } catch {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求体必须是合法的 JSON' })
-  }
+    session = await driver.openSession(connection as Record<string, unknown>, timeout ?? 30000)
+    const batch = await executeStatements(
+      session,
+      driver,
+      statements,
+      effectiveMaxRows,
+      transaction === true,
+    )
 
-  const { connection, sql, timeout, maxRows } = body as {
-    connection?: Record<string, unknown>
-    sql?: string
-    timeout?: number
-    maxRows?: number
-  }
-
-  const details: { field: string; message: string }[] = []
-  if (!connection || typeof connection !== 'object') details.push({ field: 'connection', message: '必填字段' })
-  if (!sql || typeof sql !== 'string') details.push({ field: 'sql', message: '必填字段' })
-  if (details.length > 0) {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求参数校验失败', details })
-  }
-
-  const queryTimeout = Math.min(Math.max(timeout ?? 30000, 1000), 300000)
-  const queryMaxRows = Math.min(Math.max(maxRows ?? 500, 1), 10000)
-
-  try {
-    const result = await driver.execute(connection!, sql!, queryTimeout, queryMaxRows)
-    return ok(c, result)
-  } catch (err) {
-    if (err instanceof QueryError) {
-      return fail(c, { code: 'QUERY_ERROR', message: err.message, duration: err.duration })
+    // NDJSON 流式：逐条结果逐行输出
+    if (streaming) {
+      const payload = batch.results.map(encodeNdjson).join('')
+      return c.body(payload, 200, {
+        'Content-Type': 'application/x-ndjson; charset=utf-8',
+        // 当前为一次性获取后分行输出，未做游标级流式，明确标注避免误解
+        'X-Dbx-Streaming': 'buffered',
+      })
     }
-    const message = err instanceof Error ? err.message : String(err)
-    return fail(c, { code: 'INTERNAL_ERROR', message })
+
+    // 单条语句保持原有契约：data 直接是结果对象
+    if (!Array.isArray(sql)) {
+      return ok(c, batch.results[0])
+    }
+
+    return ok(c, {
+      results: batch.results,
+      transaction: batch.transaction,
+      duration: batch.duration,
+    })
+  } catch (err) {
+    return failFromError(c, err)
+  } finally {
+    await session?.close()
   }
-})
+}
+
+/** 把驱动错误映射为统一错误响应 */
+function failFromError(c: Context, err: unknown) {
+  if (err instanceof QueryError) {
+    return fail(c, { code: classifyError(err.message), message: err.message, duration: err.duration })
+  }
+  const message = err instanceof Error ? err.message : String(err)
+  return fail(c, { code: 'INTERNAL_ERROR', message })
+}
+
+export { isConnectionError, isTimeoutError } from '../lib/error-class.js'

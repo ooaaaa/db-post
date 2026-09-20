@@ -1,0 +1,19 @@
+# Alpine 3.20 安装测试（apk 仓库只有 Node.js 20）
+# libc: musl / 包管理器: apk
+# 覆盖分支: apk 提供的 Node.js 版本过低 -> 回退到预编译包
+# 注意: musl 系统无法直接运行 glibc 预编译包，此用例用于观察回退分支行为
+#
+# 用法:
+#   docker compose -f tests/install/alpine-320/compose.yml run --rm install-test
+
+services:
+  install-test:
+    image: alpine:3.20
+    environment:
+      DBX_HOME: /opt/dbx
+    volumes:
+      - ../../../install.sh:/workspace/install.sh:ro
+      - ../../../dist:/workspace/dist:ro
+      - ../../../package.json:/workspace/package.json:ro
+      - ../test-install.sh:/workspace/test.sh:ro
+    command: ["sh", "/workspace/test.sh"]

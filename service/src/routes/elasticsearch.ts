@@ -6,73 +6,67 @@
 
 import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
-
-interface ESConnectionParams {
-  url: string
-  username?: string
-  password?: string
-  apiKey?: string
-}
-
-const ALLOWED_METHODS = new Set(['GET', 'POST', 'PUT', 'DELETE', 'HEAD'])
+import { parseBody } from '../lib/validate.js'
+import { elasticsearchRequestSchema, type ElasticsearchConnection } from '../schemas/elasticsearch.js'
 
 export const elasticsearchRoutes = new Hono()
 
+/** 拼接 base URL 与 path，避免出现双斜杠或缺斜杠 */
+export function buildEsUrl(baseUrl: string, path: string): string {
+  const base = baseUrl.endsWith('/') ? baseUrl.slice(0, -1) : baseUrl
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`
+}
+
+/** 按连接参数构造认证头，apiKey 优先于 basic */
+export function buildEsHeaders(conn: ElasticsearchConnection, isNdjson: boolean): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': isNdjson ? 'application/x-ndjson' : 'application/json',
+  }
+  if (conn.apiKey) {
+    headers['Authorization'] = `ApiKey ${conn.apiKey}`
+  } else if (conn.username && conn.password !== undefined) {
+    headers['Authorization'] = `Basic ${Buffer.from(`${conn.username}:${conn.password}`).toString('base64')}`
+  }
+  return headers
+}
+
+/** 从 ES 错误响应中提取可读信息 */
+export function extractEsError(result: unknown, status: number): string {
+  if (typeof result === 'object' && result !== null) {
+    const error = (result as Record<string, unknown>).error
+    if (typeof error === 'string') return error
+    if (typeof error === 'object' && error !== null) {
+      const e = error as Record<string, unknown>
+      if (typeof e.reason === 'string') return e.reason
+      if (typeof e.type === 'string') return e.type
+    }
+  }
+  return `ES 返回 HTTP ${status}`
+}
+
 elasticsearchRoutes.post('/request', async (c) => {
-  let body: Record<string, unknown>
-  try {
-    body = await c.req.json()
-  } catch {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求体必须是合法的 JSON' })
+  const parsed = await parseBody(() => c.req.json(), elasticsearchRequestSchema)
+  if (!parsed.success) {
+    return fail(c, { code: 'VALIDATION_ERROR', message: parsed.message, details: parsed.details })
   }
 
-  const { connection, method, path, body: esBody, timeout } = body as {
-    connection?: ESConnectionParams
-    method?: string
-    path?: string
-    body?: Record<string, unknown> | null
-    timeout?: number
-  }
-
-  // 参数校验
-  const details: { field: string; message: string }[] = []
-  if (!connection || typeof connection !== 'object') details.push({ field: 'connection', message: '必填字段' })
-  else if (!connection.url) details.push({ field: 'connection.url', message: '必填字段' })
-  if (!method || typeof method !== 'string') details.push({ field: 'method', message: '必填字段' })
-  else if (!ALLOWED_METHODS.has(method.toUpperCase())) details.push({ field: 'method', message: '仅支持 GET/POST/PUT/DELETE/HEAD' })
-  if (!path || typeof path !== 'string') details.push({ field: 'path', message: '必填字段' })
-  if (details.length > 0) {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求参数校验失败', details })
-  }
-
-  const reqTimeout = Math.min(Math.max(timeout ?? 30000, 1000), 300000)
-  const conn = connection!
-  const httpMethod = method!.toUpperCase()
-
-  // 构建目标 URL
-  const baseUrl = conn.url.endsWith('/') ? conn.url.slice(0, -1) : conn.url
-  const targetUrl = `${baseUrl}${path!.startsWith('/') ? path! : '/' + path!}`
+  const { connection: conn, method: httpMethod, path, body: esBody, timeout } = parsed.data
+  const reqTimeout = timeout ?? 30000
+  const targetUrl = buildEsUrl(conn.url, path)
 
   const start = Date.now()
   console.log(`[ES] ${httpMethod} ${targetUrl}`)
 
   try {
-    // 构建请求头
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (conn.apiKey) {
-      headers['Authorization'] = `ApiKey ${conn.apiKey}`
-    } else if (conn.username && conn.password) {
-      headers['Authorization'] = `Basic ${Buffer.from(`${conn.username}:${conn.password}`).toString('base64')}`
-    }
-
-    // 发起请求
+    // _bulk 等接口要求 NDJSON，此时 body 以字符串形式透传
+    const isNdjson = typeof esBody === 'string'
     const fetchOptions: RequestInit = {
       method: httpMethod,
-      headers,
+      headers: buildEsHeaders(conn, isNdjson),
       signal: AbortSignal.timeout(reqTimeout),
     }
-    if (esBody && httpMethod !== 'GET' && httpMethod !== 'HEAD') {
-      fetchOptions.body = JSON.stringify(esBody)
+    if (esBody !== undefined && esBody !== null && httpMethod !== 'GET' && httpMethod !== 'HEAD') {
+      fetchOptions.body = isNdjson ? esBody : JSON.stringify(esBody)
     }
 
     const response = await fetch(targetUrl, fetchOptions)
@@ -80,20 +74,13 @@ elasticsearchRoutes.post('/request', async (c) => {
 
     // 读取响应体
     const contentType = response.headers.get('content-type') || ''
-    let result: unknown
-    if (contentType.includes('application/json')) {
-      result = await response.json()
-    } else {
-      result = await response.text()
-    }
+    const result: unknown = contentType.includes('application/json')
+      ? await response.json()
+      : await response.text()
 
     // ES 返回 4xx/5xx 翻译为 QUERY_ERROR
     if (!response.ok) {
-      const message = typeof result === 'object' && result !== null
-        ? ((result as Record<string, unknown>).error as Record<string, unknown>)?.reason as string
-          || ((result as Record<string, unknown>).error as Record<string, unknown>)?.type as string
-          || `ES 返回 HTTP ${response.status}`
-        : `ES 返回 HTTP ${response.status}`
+      const message = extractEsError(result, response.status)
       console.log(`[ES] ERR ${response.status} ${duration}ms: ${message}`)
       return fail(c, {
         code: 'QUERY_ERROR',

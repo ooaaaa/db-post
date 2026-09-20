@@ -5,48 +5,22 @@
 
 import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
-
-interface MongoConnectionParams {
-  url: string
-  database: string
-  username?: string
-  password?: string
-  authSource?: string
-}
+import { parseBody } from '../lib/validate.js'
+import { mongodbRequestSchema } from '../schemas/mongodb.js'
 
 export const mongodbRoutes = new Hono()
 
 mongodbRoutes.post('/command', async (c) => {
-  let body: Record<string, unknown>
-  try {
-    body = await c.req.json()
-  } catch {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求体必须是合法的 JSON' })
+  const parsed = await parseBody(() => c.req.json(), mongodbRequestSchema)
+  if (!parsed.success) {
+    return fail(c, { code: 'VALIDATION_ERROR', message: parsed.message, details: parsed.details })
   }
 
-  const { connection, command, timeout } = body as {
-    connection?: MongoConnectionParams
-    command?: Record<string, unknown>
-    timeout?: number
-  }
-
-  // 参数校验
-  const details: { field: string; message: string }[] = []
-  if (!connection || typeof connection !== 'object') details.push({ field: 'connection', message: '必填字段' })
-  else {
-    if (!connection.url) details.push({ field: 'connection.url', message: '必填字段' })
-    if (!connection.database) details.push({ field: 'connection.database', message: '必填字段' })
-  }
-  if (!command || typeof command !== 'object') details.push({ field: 'command', message: '必填字段' })
-  if (details.length > 0) {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求参数校验失败', details })
-  }
-
-  const cmdTimeout = Math.min(Math.max(timeout ?? 30000, 1000), 300000)
-  const conn = connection!
+  const { connection: conn, command, timeout } = parsed.data
+  const cmdTimeout = timeout ?? 30000
 
   const start = Date.now()
-  const cmdName = Object.keys(command!)[0] ?? 'unknown'
+  const cmdName = Object.keys(command)[0] ?? 'unknown'
   console.log(`[MongoDB] ${conn.url}/${conn.database} -> ${cmdName}`)
 
   let client: import('mongodb').MongoClient | null = null
@@ -68,7 +42,7 @@ mongodbRoutes.post('/command', async (c) => {
     await client.connect()
 
     const db = client.db(conn.database)
-    const result = await db.command(command!)
+    const result = await db.command(command)
     const duration = Date.now() - start
 
     // 检查 MongoDB 命令是否返回错误

@@ -1,0 +1,17 @@
+# 已预装 Node.js 22 的环境安装测试
+# 覆盖分支: 检测到 Node.js >= 22 时跳过安装，直接复用系统 Node.js
+#
+# 用法:
+#   docker compose -f tests/install/node-preinstalled/compose.yml run --rm install-test
+
+services:
+  install-test:
+    image: node:22-bookworm-slim
+    environment:
+      DBX_HOME: /opt/dbx
+    volumes:
+      - ../../../install.sh:/workspace/install.sh:ro
+      - ../../../dist:/workspace/dist:ro
+      - ../../../package.json:/workspace/package.json:ro
+      - ../test-install.sh:/workspace/test.sh:ro
+    command: ["bash", "/workspace/test.sh"]

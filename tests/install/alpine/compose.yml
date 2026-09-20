@@ -1,0 +1,17 @@
+# Alpine 3.21 安装测试
+# libc: musl / 包管理器: apk / Node.js: apk 仓库自带 22.x
+#
+# 用法:
+#   docker compose -f tests/install/alpine/compose.yml run --rm install-test
+
+services:
+  install-test:
+    image: alpine:3.21
+    environment:
+      DBX_HOME: /opt/dbx
+    volumes:
+      - ../../../install.sh:/workspace/install.sh:ro
+      - ../../../dist:/workspace/dist:ro
+      - ../../../package.json:/workspace/package.json:ro
+      - ../test-install.sh:/workspace/test.sh:ro
+    command: ["sh", "/workspace/test.sh"]

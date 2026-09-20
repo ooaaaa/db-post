@@ -1,0 +1,20 @@
+# Arch Linux 安装测试
+# libc: glibc / 包管理器: pacman (临时 mirrorlist) / Node.js: 官方预编译包
+#
+# 注意: Arch 官方镜像仅提供 linux/amd64，arm64 主机需显式指定平台模拟运行
+#
+# 用法:
+#   docker compose -f tests/install/archlinux/compose.yml run --rm install-test
+
+services:
+  install-test:
+    image: archlinux:base
+    platform: linux/amd64
+    environment:
+      DBX_HOME: /opt/dbx
+    volumes:
+      - ../../../install.sh:/workspace/install.sh:ro
+      - ../../../dist:/workspace/dist:ro
+      - ../../../package.json:/workspace/package.json:ro
+      - ../test-install.sh:/workspace/test.sh:ro
+    command: ["bash", "/workspace/test.sh"]

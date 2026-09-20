@@ -6,56 +6,47 @@
 
 import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
+import { parseBody } from '../lib/validate.js'
+import { hbaseRequestSchema, type HbaseRequest } from '../schemas/hbase.js'
+import {
+  parseRowResponse,
+  parseScanResponse,
+  buildPutBody,
+  buildTableSchema,
+  buildRowPath,
+  buildScannerBody,
+} from '../lib/hbase-codec.js'
 
-interface HBaseConnectionParams {
-  restUrl: string
-  namespace?: string
+/** REST Gateway 不具备的能力，明确报错而非返回假成功 */
+const UNSUPPORTED_BY_REST: Record<string, string> = {
+  enableTable: 'HBase REST Gateway 不提供 enable 表能力，请通过 HBase Shell 或 Thrift 接口执行',
+  disableTable: 'HBase REST Gateway 不提供 disable 表能力，请通过 HBase Shell 或 Thrift 接口执行',
 }
-
-/** 支持的 action 白名单 */
-const VALID_ACTIONS = new Set([
-  'clusterStatus', 'listTables', 'tableSchema', 'createTable', 'deleteTable',
-  'enableTable', 'disableTable', 'listNamespaces',
-  'get', 'scan', 'put', 'delete',
-])
 
 export const hbaseRoutes = new Hono()
 
 hbaseRoutes.post('/action', async (c) => {
-  let body: Record<string, unknown>
-  try {
-    body = await c.req.json()
-  } catch {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求体必须是合法的 JSON' })
+  const parsed = await parseBody(() => c.req.json(), hbaseRequestSchema)
+  if (!parsed.success) {
+    return fail(c, { code: 'VALIDATION_ERROR', message: parsed.message, details: parsed.details })
   }
 
-  const { connection, action, params, timeout } = body as {
-    connection?: HBaseConnectionParams
-    action?: string
-    params?: Record<string, unknown>
-    timeout?: number
+  const request = parsed.data
+
+  const unsupported = UNSUPPORTED_BY_REST[request.action]
+  if (unsupported) {
+    return fail(c, { code: 'QUERY_ERROR', message: unsupported })
   }
 
-  // 参数校验
-  const details: { field: string; message: string }[] = []
-  if (!connection || typeof connection !== 'object') details.push({ field: 'connection', message: '必填字段' })
-  else if (!connection.restUrl) details.push({ field: 'connection.restUrl', message: '必填字段' })
-  if (!action || typeof action !== 'string') details.push({ field: 'action', message: '必填字段' })
-  else if (!VALID_ACTIONS.has(action)) details.push({ field: 'action', message: `不支持的 action: ${action}` })
-  if (details.length > 0) {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求参数校验失败', details })
-  }
-
-  const reqTimeout = Math.min(Math.max(timeout ?? 30000, 1000), 300000)
-  const conn = connection!
-  const baseUrl = conn.restUrl.endsWith('/') ? conn.restUrl.slice(0, -1) : conn.restUrl
-  const actionParams = params ?? {}
+  const reqTimeout = request.timeout ?? 30000
+  const rawUrl = request.connection.restUrl
+  const baseUrl = rawUrl.endsWith('/') ? rawUrl.slice(0, -1) : rawUrl
 
   const start = Date.now()
-  console.log(`[HBase] ${baseUrl} -> ${action} ${JSON.stringify(actionParams).slice(0, 100)}`)
+  console.log(`[HBase] ${baseUrl} -> ${request.action}`)
 
   try {
-    const result = await executeHBaseAction(baseUrl, action!, actionParams, reqTimeout)
+    const result = await executeHBaseAction(baseUrl, request, reqTimeout)
     const duration = Date.now() - start
     console.log(`[HBase] OK ${duration}ms`)
     return ok(c, { result, duration })
@@ -67,7 +58,7 @@ hbaseRoutes.post('/action', async (c) => {
     if (message.includes('fetch failed') || message.includes('ECONNREFUSED') || message.includes('ENOTFOUND')) {
       return fail(c, { code: 'CONNECTION_ERROR', message, duration })
     }
-    if (message.includes('timed out') || message.includes('timeout')) {
+    if (message.includes('timed out') || message.includes('timeout') || message.includes('AbortError')) {
       return fail(c, { code: 'QUERY_TIMEOUT', message: `操作超时（${reqTimeout}ms）`, duration })
     }
     return fail(c, { code: 'QUERY_ERROR', message, duration })
@@ -77,98 +68,62 @@ hbaseRoutes.post('/action', async (c) => {
 /** 执行 HBase REST 操作 */
 async function executeHBaseAction(
   baseUrl: string,
-  action: string,
-  params: Record<string, unknown>,
+  request: HbaseRequest,
   timeout: number,
 ): Promise<unknown> {
-  const headers: Record<string, string> = { 'Accept': 'application/json', 'Content-Type': 'application/json' }
+  const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json' }
   const signal = AbortSignal.timeout(timeout)
 
-  switch (action) {
-    case 'clusterStatus': {
-      const res = await fetch(`${baseUrl}/status/cluster`, { headers, signal })
-      return parseResponse(res)
-    }
+  switch (request.action) {
+    case 'clusterStatus':
+      return parseResponse(await fetch(`${baseUrl}/status/cluster`, { headers, signal }))
 
-    case 'listTables': {
-      const res = await fetch(`${baseUrl}/`, { headers, signal })
-      return parseResponse(res)
-    }
+    case 'listTables':
+      return parseResponse(await fetch(`${baseUrl}/`, { headers, signal }))
 
-    case 'listNamespaces': {
-      const res = await fetch(`${baseUrl}/namespaces`, { headers, signal })
-      return parseResponse(res)
-    }
+    case 'listNamespaces':
+      return parseResponse(await fetch(`${baseUrl}/namespaces`, { headers, signal }))
 
-    case 'tableSchema': {
-      const table = requireParam(params, 'table')
-      const res = await fetch(`${baseUrl}/${table}/schema`, { headers, signal })
-      return parseResponse(res)
-    }
+    case 'tableSchema':
+      return parseResponse(await fetch(`${baseUrl}/${request.params.table}/schema`, { headers, signal }))
 
     case 'createTable': {
-      const table = requireParam(params, 'table')
-      const columnFamilies = params.columnFamilies as Array<{ name: string; maxVersions?: number }> | undefined
-      if (!columnFamilies?.length) throw new Error('columnFamilies 必填')
-      const schema = {
-        name: table,
-        ColumnSchema: columnFamilies.map((cf) => ({
-          name: cf.name,
-          VERSIONS: cf.maxVersions ?? 1,
-        })),
-      }
+      const { table, columnFamilies } = request.params
       const res = await fetch(`${baseUrl}/${table}/schema`, {
-        method: 'PUT', headers, signal, body: JSON.stringify(schema),
+        method: 'PUT',
+        headers,
+        signal,
+        body: JSON.stringify(buildTableSchema(table, columnFamilies)),
       })
-      if (!res.ok) throw new Error(`创建表失败: HTTP ${res.status}`)
-      return { success: true }
+      await ensureOk(res, '创建表失败')
+      return { table, success: true }
     }
 
     case 'deleteTable': {
-      const table = requireParam(params, 'table')
+      const { table } = request.params
       const res = await fetch(`${baseUrl}/${table}/schema`, { method: 'DELETE', headers, signal })
-      if (!res.ok) throw new Error(`删除表失败: HTTP ${res.status}`)
-      return { success: true }
-    }
-
-    case 'enableTable':
-    case 'disableTable': {
-      // HBase REST 没有直接的 enable/disable API，通过修改 schema 实现
-      const table = requireParam(params, 'table')
-      const res = await fetch(`${baseUrl}/${table}/schema`, { headers, signal })
-      if (!res.ok) throw new Error(`${action} 失败: HTTP ${res.status}`)
-      return { success: true, message: `${action} 需要通过 HBase Shell 或 Thrift 执行` }
+      await ensureOk(res, '删除表失败')
+      return { table, success: true }
     }
 
     case 'get': {
-      const table = requireParam(params, 'table')
-      const rowKey = requireParam(params, 'rowKey')
-      const columns = params.columns as string[] | undefined
-      let url = `${baseUrl}/${table}/${encodeURIComponent(rowKey)}`
-      if (columns?.length) url += `/${columns.join(',')}`
-      const res = await fetch(url, { headers, signal })
+      const { table, rowKey, columns } = request.params
+      const res = await fetch(buildRowPath(baseUrl, table, rowKey, columns), { headers, signal })
       if (res.status === 404) return { rowKey, cells: [] }
-      const data = await parseResponse(res)
-      return parseRowResponse(data, rowKey)
+      return parseRowResponse(await parseResponse(res), rowKey)
     }
 
     case 'scan': {
-      const table = requireParam(params, 'table')
-      const limit = Math.min(Number(params.limit) || 500, 10000)
-      const startRow = params.startRow as string | undefined
-      const stopRow = params.stopRow as string | undefined
+      const { table, startRow, stopRow, columns } = request.params
+      const limit = request.params.limit ?? 500
 
-      // 使用 scanner
-      let scannerUrl = `${baseUrl}/${table}/scanner`
-      const scannerBody: Record<string, unknown> = { batch: limit }
-      if (startRow) scannerBody.startRow = Buffer.from(startRow).toString('base64')
-      if (stopRow) scannerBody.endRow = Buffer.from(stopRow).toString('base64')
-
-      const createRes = await fetch(scannerUrl, {
-        method: 'PUT', headers, signal,
-        body: JSON.stringify(scannerBody),
+      const createRes = await fetch(`${baseUrl}/${table}/scanner`, {
+        method: 'PUT',
+        headers,
+        signal,
+        body: JSON.stringify(buildScannerBody({ limit, startRow, stopRow, columns })),
       })
-      if (!createRes.ok) throw new Error(`创建 Scanner 失败: HTTP ${createRes.status}`)
+      await ensureOk(createRes, '创建 Scanner 失败')
 
       const scannerLocation = createRes.headers.get('Location')
       if (!scannerLocation) throw new Error('Scanner 创建成功但未返回 Location')
@@ -176,96 +131,56 @@ async function executeHBaseAction(
       try {
         const dataRes = await fetch(scannerLocation, { headers, signal })
         if (dataRes.status === 204) return { rows: [], totalRows: 0, truncated: false }
-        const data = await parseResponse(dataRes)
-        return parseScanResponse(data, limit)
+        const parsed = parseScanResponse(await parseResponse(dataRes), false)
+        // 多取的一条只用于判断截断，不返回给调用方
+        const truncated = parsed.rows.length > limit
+        const rows = truncated ? parsed.rows.slice(0, limit) : parsed.rows
+        return { rows, totalRows: rows.length, truncated }
       } finally {
-        // 清理 scanner
-        await fetch(scannerLocation, { method: 'DELETE', signal }).catch(() => {})
+        await fetch(scannerLocation, { method: 'DELETE', headers }).catch(() => {})
       }
     }
 
     case 'put': {
-      const table = requireParam(params, 'table')
-      const rowKey = requireParam(params, 'rowKey')
-      const cells = params.cells as Array<{ column: string; value: string }> | undefined
-      if (!cells?.length) throw new Error('cells 必填')
-
-      const rowData = {
-        Row: [{
-          key: Buffer.from(rowKey).toString('base64'),
-          Cell: cells.map((cell) => ({
-            column: Buffer.from(cell.column).toString('base64'),
-            $: Buffer.from(cell.value).toString('base64'),
-          })),
-        }],
-      }
-
+      const { table, rowKey, cells } = request.params
       const res = await fetch(`${baseUrl}/${table}/${encodeURIComponent(rowKey)}`, {
-        method: 'PUT', headers, signal, body: JSON.stringify(rowData),
+        method: 'PUT',
+        headers,
+        signal,
+        body: JSON.stringify(buildPutBody(rowKey, cells)),
       })
-      if (!res.ok) throw new Error(`写入失败: HTTP ${res.status}`)
-      return { success: true }
+      await ensureOk(res, '写入失败')
+      return { rowKey, success: true }
     }
 
     case 'delete': {
-      const table = requireParam(params, 'table')
-      const rowKey = requireParam(params, 'rowKey')
-      const columns = params.columns as string[] | undefined
-      let url = `${baseUrl}/${table}/${encodeURIComponent(rowKey)}`
-      if (columns?.length) url += `/${columns.join(',')}`
-      const res = await fetch(url, { method: 'DELETE', headers, signal })
-      if (!res.ok) throw new Error(`删除失败: HTTP ${res.status}`)
-      return { success: true }
+      const { table, rowKey, columns } = request.params
+      const res = await fetch(buildRowPath(baseUrl, table, rowKey, columns), {
+        method: 'DELETE',
+        headers,
+        signal,
+      })
+      await ensureOk(res, '删除失败')
+      return { rowKey, success: true }
     }
 
+    // enableTable / disableTable 已在路由层拦截
     default:
-      throw new Error(`未实现的 action: ${action}`)
+      throw new Error(`未实现的 action: ${request.action}`)
   }
 }
 
-function requireParam(params: Record<string, unknown>, key: string): string {
-  const val = params[key]
-  if (!val || typeof val !== 'string') throw new Error(`params.${key} 必填`)
-  return val
+/** 非 2xx 时抛出带响应内容的错误 */
+async function ensureOk(res: Response, prefix: string): Promise<void> {
+  if (res.ok) return
+  const text = await res.text().catch(() => '')
+  throw new Error(`${prefix}: HTTP ${res.status}${text ? ` ${text.slice(0, 200)}` : ''}`)
 }
 
+/** 读取并解析响应体，非 2xx 抛错 */
 async function parseResponse(res: Response): Promise<unknown> {
-  if (!res.ok) {
-    const text = await res.text().catch(() => '')
-    throw new Error(`HBase REST 返回 HTTP ${res.status}: ${text.slice(0, 200)}`)
-  }
+  await ensureOk(res, 'HBase REST 请求失败')
   const contentType = res.headers.get('content-type') || ''
   if (contentType.includes('application/json')) return res.json()
   return res.text()
-}
-
-/** 解析 HBase REST 单行响应 */
-function parseRowResponse(data: unknown, rowKey: string): { rowKey: string; cells: Array<{ column: string; value: string; timestamp: number }> } {
-  const rows = (data as Record<string, unknown>)?.Row as Array<Record<string, unknown>> | undefined
-  if (!rows?.length) return { rowKey, cells: [] }
-  const row = rows[0]
-  const cells = (row.Cell as Array<Record<string, unknown>> || []).map((cell) => ({
-    column: Buffer.from(String(cell.column), 'base64').toString('utf-8'),
-    value: Buffer.from(String(cell.$), 'base64').toString('utf-8'),
-    timestamp: Number(cell.timestamp) || 0,
-  }))
-  return { rowKey, cells }
-}
-
-/** 解析 HBase REST scan 响应 */
-function parseScanResponse(data: unknown, limit: number): { rows: unknown[]; totalRows: number; truncated: boolean } {
-  const hbaseRows = (data as Record<string, unknown>)?.Row as Array<Record<string, unknown>> | undefined
-  if (!hbaseRows?.length) return { rows: [], totalRows: 0, truncated: false }
-
-  const rows = hbaseRows.map((row) => {
-    const rowKey = Buffer.from(String(row.key), 'base64').toString('utf-8')
-    const cells = (row.Cell as Array<Record<string, unknown>> || []).map((cell) => ({
-      column: Buffer.from(String(cell.column), 'base64').toString('utf-8'),
-      value: Buffer.from(String(cell.$), 'base64').toString('utf-8'),
-      timestamp: Number(cell.timestamp) || 0,
-    }))
-    return { rowKey, cells }
-  })
-
-  return { rows, totalRows: rows.length, truncated: rows.length >= limit }
 }

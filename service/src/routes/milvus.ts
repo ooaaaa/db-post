@@ -5,56 +5,23 @@
 
 import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
-
-interface MilvusConnectionParams {
-  address: string
-  database?: string
-  token?: string
-  username?: string
-  password?: string
-}
-
-const VALID_ACTIONS = new Set([
-  'listDatabases', 'listCollections', 'describeCollection', 'createCollection',
-  'dropCollection', 'getCollectionStats',
-  'createIndex', 'describeIndex', 'dropIndex',
-  'insert', 'delete', 'query',
-  'search', 'hybridSearch',
-])
+import { parseBody } from '../lib/validate.js'
+import { milvusRequestSchema, type MilvusRequest } from '../schemas/milvus.js'
 
 export const milvusRoutes = new Hono()
 
 milvusRoutes.post('/action', async (c) => {
-  let body: Record<string, unknown>
-  try {
-    body = await c.req.json()
-  } catch {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求体必须是合法的 JSON' })
+  const parsed = await parseBody(() => c.req.json(), milvusRequestSchema)
+  if (!parsed.success) {
+    return fail(c, { code: 'VALIDATION_ERROR', message: parsed.message, details: parsed.details })
   }
 
-  const { connection, action, params, timeout } = body as {
-    connection?: MilvusConnectionParams
-    action?: string
-    params?: Record<string, unknown>
-    timeout?: number
-  }
-
-  // 参数校验
-  const details: { field: string; message: string }[] = []
-  if (!connection || typeof connection !== 'object') details.push({ field: 'connection', message: '必填字段' })
-  else if (!connection.address) details.push({ field: 'connection.address', message: '必填字段' })
-  if (!action || typeof action !== 'string') details.push({ field: 'action', message: '必填字段' })
-  else if (!VALID_ACTIONS.has(action)) details.push({ field: 'action', message: `不支持的 action: ${action}` })
-  if (details.length > 0) {
-    return fail(c, { code: 'VALIDATION_ERROR', message: '请求参数校验失败', details })
-  }
-
-  const reqTimeout = Math.min(Math.max(timeout ?? 30000, 1000), 300000)
-  const conn = connection!
-  const actionParams = params ?? {}
+  const request = parsed.data
+  const conn = request.connection
+  const reqTimeout = request.timeout ?? 30000
 
   const start = Date.now()
-  console.log(`[Milvus] ${conn.address}/${conn.database ?? 'default'} -> ${action}`)
+  console.log(`[Milvus] ${conn.address}/${conn.database ?? 'default'} -> ${request.action}`)
 
   let client: import('@zilliz/milvus2-sdk-node').MilvusClient | null = null
   try {
@@ -65,12 +32,14 @@ milvusRoutes.post('/action', async (c) => {
       timeout: reqTimeout,
       ...(conn.database ? { database: conn.database } : {}),
       ...(conn.token ? { token: conn.token } : {}),
-      ...(conn.username && conn.password ? { username: conn.username, password: conn.password } : {}),
+      ...(conn.username && conn.password !== undefined
+        ? { username: conn.username, password: conn.password }
+        : {}),
     }
 
     client = new MilvusClient(clientConfig)
 
-    const result = await executeMilvusAction(client, action!, actionParams)
+    const result = await executeMilvusAction(client, request)
     const duration = Date.now() - start
     console.log(`[Milvus] OK ${duration}ms`)
     return ok(c, { result, duration })
@@ -91,13 +60,15 @@ milvusRoutes.post('/action', async (c) => {
   }
 })
 
-/** 执行 Milvus 操作 */
+/**
+ * 执行 Milvus 操作
+ * 参数已由 zod 按 action 校验，这里不再做存在性检查
+ */
 async function executeMilvusAction(
   client: import('@zilliz/milvus2-sdk-node').MilvusClient,
-  action: string,
-  params: Record<string, unknown>,
+  request: MilvusRequest,
 ): Promise<unknown> {
-  switch (action) {
+  switch (request.action) {
     case 'listDatabases':
       return client.listDatabases()
 
@@ -105,97 +76,85 @@ async function executeMilvusAction(
       return client.listCollections()
 
     case 'describeCollection':
-      return client.describeCollection({ collection_name: requireStr(params, 'collection') })
+      return client.describeCollection({ collection_name: request.params.collection })
 
-    case 'createCollection': {
-      const fields = params.fields as Array<Record<string, unknown>>
-      if (!fields?.length) throw new Error('params.fields 必填')
+    case 'createCollection':
       return client.createCollection({
-        collection_name: requireStr(params, 'collection'),
-        fields: fields as never,
+        collection_name: request.params.collection,
+        fields: request.params.fields as never,
       })
-    }
 
     case 'dropCollection':
-      return client.dropCollection({ collection_name: requireStr(params, 'collection') })
+      return client.dropCollection({ collection_name: request.params.collection })
 
     case 'getCollectionStats':
-      return client.getCollectionStatistics({ collection_name: requireStr(params, 'collection') })
+      return client.getCollectionStatistics({ collection_name: request.params.collection })
 
     case 'createIndex':
       return client.createIndex({
-        collection_name: requireStr(params, 'collection'),
-        field_name: requireStr(params, 'field'),
-        index_type: (params.indexType as string) || 'IVF_FLAT',
-        metric_type: (params.metricType as string) || 'COSINE',
-        params: params.params as Record<string, unknown> || {},
+        collection_name: request.params.collection,
+        field_name: request.params.field,
+        index_type: request.params.indexType ?? 'IVF_FLAT',
+        metric_type: request.params.metricType ?? 'COSINE',
+        params: request.params.params ?? {},
       })
 
     case 'describeIndex':
       return client.describeIndex({
-        collection_name: requireStr(params, 'collection'),
-        field_name: requireStr(params, 'field'),
+        collection_name: request.params.collection,
+        field_name: request.params.field,
       })
 
     case 'dropIndex':
       return client.dropIndex({
-        collection_name: requireStr(params, 'collection'),
-        field_name: requireStr(params, 'field'),
+        collection_name: request.params.collection,
+        field_name: request.params.field,
       })
 
     case 'insert':
       return client.insert({
-        collection_name: requireStr(params, 'collection'),
-        data: params.data as never,
+        collection_name: request.params.collection,
+        data: request.params.data as never,
       })
 
     case 'delete':
       return client.delete({
-        collection_name: requireStr(params, 'collection'),
-        filter: requireStr(params, 'filter'),
+        collection_name: request.params.collection,
+        filter: request.params.filter,
       })
 
     case 'query':
       return client.query({
-        collection_name: requireStr(params, 'collection'),
-        filter: requireStr(params, 'filter'),
-        output_fields: (params.outputFields as string[]) || [],
-        limit: Number(params.limit) || 10,
+        collection_name: request.params.collection,
+        filter: request.params.filter,
+        output_fields: request.params.outputFields ?? [],
+        limit: request.params.limit ?? 10,
       })
 
     case 'search':
       return client.search({
-        collection_name: requireStr(params, 'collection'),
-        vector: params.vector as number[],
-        output_fields: (params.outputFields as string[]) || [],
-        limit: Number(params.topK) || 10,
-        filter: (params.filter as string) || undefined,
+        collection_name: request.params.collection,
+        vector: request.params.vector,
+        ...(request.params.vectorField ? { anns_field: request.params.vectorField } : {}),
+        ...(request.params.metricType ? { metric_type: request.params.metricType } : {}),
+        ...(request.params.searchParams ? { params: request.params.searchParams } : {}),
+        output_fields: request.params.outputFields ?? [],
+        limit: request.params.topK ?? 10,
+        filter: request.params.filter,
       })
 
-    case 'hybridSearch': {
-      const searches = params.searches as Array<Record<string, unknown>>
-      if (!searches?.length) throw new Error('params.searches 必填')
+    case 'hybridSearch':
       return client.hybridSearch({
-        collection_name: requireStr(params, 'collection'),
-        search: searches.map((s) => ({
-          data: s.vector as number[],
-          anns_field: (s.vectorField as string) || '',
-          params: {},
-          limit: Number(s.topK) || 10,
+        collection_name: request.params.collection,
+        search: request.params.searches.map((s) => ({
+          data: s.vector,
+          anns_field: s.vectorField,
+          params: s.params ?? {},
+          limit: s.topK ?? 10,
         })),
-        rerank: params.rerank as never,
-        output_fields: (params.outputFields as string[]) || [],
-        limit: Number(params.limit) || 10,
+        rerank: request.params.rerank as never,
+        output_fields: request.params.outputFields ?? [],
+        limit: request.params.limit ?? 10,
       })
-    }
-
-    default:
-      throw new Error(`未实现的 action: ${action}`)
   }
-}
-
-function requireStr(params: Record<string, unknown>, key: string): string {
-  const val = params[key]
-  if (!val || typeof val !== 'string') throw new Error(`params.${key} 必填`)
-  return val
 }

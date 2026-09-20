@@ -1,8 +1,0 @@
-services:
-  install-test:
-    image: alpine:3.20
-    environment:
-      DBX_HOME: /opt/dbx
-    volumes:
-      - ../../install.sh:/workspace/install.sh:ro
-    command: ["sh", "/workspace/install.sh"]

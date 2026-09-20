@@ -137,9 +137,17 @@ pkg_install() {
         $SUDO pacman -S --noconfirm --needed "$@"
       fi
       ;;
-    zypper)  $SUDO zypper install -y "$@" ;;
+    zypper)  $SUDO zypper --non-interactive install -y "$@" ;;
     none)    fail "没有可用的包管理器，请手动安装: $*" ;;
   esac
+}
+
+# 检测系统是否已有 CA 证书包
+has_ca_certificates() {
+  [ -f /etc/ssl/certs/ca-certificates.crt ] ||
+    [ -f /etc/pki/tls/certs/ca-bundle.crt ] ||
+    [ -f /etc/ssl/ca-bundle.pem ] ||
+    [ -f /etc/ssl/cert.pem ]
 }
 
 install_prerequisites() {
@@ -155,25 +163,25 @@ install_prerequisites() {
     fi
   fi
 
-  # tar
+  # tar 和 gzip（解压 Node.js 预编译包必需）
   if ! command -v tar >/dev/null 2>&1; then
     info "安装 tar..."
-    pkg_install tar
+    pkg_install tar || fail "tar 安装失败，无法解压 Node.js 预编译包。请手动安装 tar 后重试"
+  fi
+  if ! command -v gzip >/dev/null 2>&1; then
+    info "安装 gzip..."
+    pkg_install gzip || fail "gzip 安装失败，无法解压 Node.js 预编译包。请手动安装 gzip 后重试"
   fi
 
   # ca-certificates (HTTPS 需要)
-  if [ "$OS" = "linux" ]; then
-    # 检测 CA 证书是否可用
-    if ! curl -sf --connect-timeout 3 https://www.google.com >/dev/null 2>&1 &&
-       ! curl -sf --connect-timeout 3 https://www.baidu.com >/dev/null 2>&1; then
-      info "安装 CA 证书..."
-      case "$PKG_MGR" in
-        apk) pkg_install ca-certificates ;;
-        apt) pkg_install ca-certificates ;;
-        dnf|yum) pkg_install ca-certificates ;;
-        *) warn "请确保系统已安装 CA 证书" ;;
-      esac
-    fi
+  # 仅在证书文件确实缺失时安装；安装失败不中断流程，
+  # 因为 TLS 失败也可能源于网络策略而非缺少证书
+  if [ "$OS" = "linux" ] && ! has_ca_certificates; then
+    info "安装 CA 证书..."
+    case "$PKG_MGR" in
+      apk|apt|dnf|yum) pkg_install ca-certificates || warn "CA 证书安装失败" ;;
+      *) warn "请确保系统已安装 CA 证书" ;;
+    esac
   fi
 
   # 所有依赖均为纯 JS，无需编译工具链
@@ -252,7 +260,7 @@ select_mirror() {
   done
 
   if [ -z "$best_url" ]; then
-    warn "$category 没有可用镜像"
+    warn "$category 镜像探测均失败，将使用默认源"
     return 1
   fi
 
@@ -436,16 +444,18 @@ probe_mirrors() {
     "npmmirror|https://npmmirror.com/mirrors/node|https://npmmirror.com/mirrors/node/v${NODE_VERSION}/SHASUMS256.txt" \
     "华为云|https://repo.huaweicloud.com/nodejs|https://repo.huaweicloud.com/nodejs/v${NODE_VERSION}/SHASUMS256.txt" \
     "dotsrc|https://mirrors.dotsrc.org/nodejs/release|https://mirrors.dotsrc.org/nodejs/release/v${NODE_VERSION}/SHASUMS256.txt" \
-    || fail "没有可用的 Node.js 下载源"
-  NODE_MIRROR="$SELECTED_MIRROR"
+    || true
+  # 探测全部失败时回落到官方源：探测用的 curl 与实际下载工具的 TLS 栈可能不同
+  NODE_MIRROR="${SELECTED_MIRROR:-https://nodejs.org/dist}"
 
   select_mirror "npm" \
     "官方|https://registry.npmjs.org|https://registry.npmjs.org/hono/latest" \
     "npmmirror|https://registry.npmmirror.com|https://registry.npmmirror.com/hono/latest" \
     "腾讯云|https://mirrors.cloud.tencent.com/npm|https://mirrors.cloud.tencent.com/npm/hono/latest" \
     "Yarn Registry|https://registry.yarnpkg.com|https://registry.yarnpkg.com/hono/latest" \
-    || fail "没有可用的 npm Registry"
-  NPM_MIRROR="$SELECTED_MIRROR"
+    || true
+  # npm 使用 Node.js 的 TLS 栈，探测失败不代表 npm 不可用
+  NPM_MIRROR="${SELECTED_MIRROR:-https://registry.npmjs.org}"
 
   local cf_platform="linux"
   local cf_arch="amd64"
@@ -658,6 +668,20 @@ main() {
   detect_libc
   detect_pkg_mgr
   detect_sudo
+
+  # 确保有基础下载工具（镜像探测需要 curl 或 wget）
+  if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    info "安装基础下载工具..."
+    case "$PKG_MGR" in
+      apt)    $SUDO apt-get update -qq && $SUDO apt-get install -y -qq curl >/dev/null 2>&1 ;;
+      dnf)    $SUDO dnf install -y -q curl >/dev/null 2>&1 ;;
+      yum)    $SUDO yum install -y -q curl >/dev/null 2>&1 ;;
+      apk)    : ;; # Alpine busybox 自带 wget
+      brew)   : ;; # macOS 自带 curl
+      pacman) $SUDO pacman -S --noconfirm --needed curl >/dev/null 2>&1 ;;
+      zypper) $SUDO zypper install -y curl >/dev/null 2>&1 ;;
+    esac
+  fi
 
   echo ""
   prepare_system_mirror

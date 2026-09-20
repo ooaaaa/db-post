@@ -8,7 +8,7 @@ export { MqError } from './types.js'
 
 import { kafkaDriver } from './kafka.js'
 import { rabbitmqDriver } from './rabbitmq.js'
-import { rocketmqDriver } from './rocketmq.js'
+import { rocketmqDriver } from './rocketmq/index.js'
 
 const drivers: Record<string, MqDriver> = {
   kafka: kafkaDriver,

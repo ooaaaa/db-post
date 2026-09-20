@@ -6,7 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "tsx watch src/index.ts",
-    "build": "tsc"
+    "build": "tsc",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "tsx --test \"test/**/*.test.ts\""
   },
   "dependencies": {
     "@hono/node-server": "^1.13.0",
@@ -19,7 +21,8 @@
     "mysql2": "^3.22.5",
     "neo4j-driver": "^6.2.0",
     "oracledb": "^7.0.0",
-    "pg": "^8.13.0"
+    "pg": "^8.13.0",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/mssql": "^12.3.0",

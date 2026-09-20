@@ -19,6 +19,7 @@ import { mqRoutes } from './routes/mq.js'
 import { getLoadedDbTypes } from './drivers/sql/index.js'
 import { SUPPORTED_MQ_TYPES } from './drivers/mq/index.js'
 import { printBanner } from './lib/banner.js'
+import { SERVICE_VERSION } from './lib/version.js'
 import { startTunnel, stopTunnel } from './lib/cloudflared.js'
 
 const app = new Hono()
@@ -28,7 +29,7 @@ app.use('*', cors())
 app.use('/api/*', authMiddleware)
 
 // --- 路由 ---
-app.route('/api', sqlRoutes)                      // POST /api/sql/{dbType}
+app.route('/api', sqlRoutes)                      // POST /api/sql/{dbType} + POST /api/ping
 app.route('/api/redis', redisRoutes)              // POST /api/redis/command
 app.route('/api/mongodb', mongodbRoutes)          // POST /api/mongodb/command
 app.route('/api/neo4j', neo4jRoutes)              // POST /api/neo4j/cypher
@@ -40,7 +41,7 @@ app.route('/api/mq', mqRoutes)                    // POST /api/mq/{mqType}/admin
 // --- 健康检查 ---
 app.get('/api/health', (c) => c.json({
   ok: true,
-  version: '0.2.0',
+  version: SERVICE_VERSION,
   name: 'db-post',
   supportedTypes: {
     sql: getLoadedDbTypes(),

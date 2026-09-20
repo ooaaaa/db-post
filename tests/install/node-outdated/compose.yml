@@ -1,0 +1,17 @@
+# 预装低版本 Node.js 的环境安装测试
+# 覆盖分支: 检测到 Node.js < 22 时触发升级，安装预编译的 Node.js 22
+#
+# 用法:
+#   docker compose -f tests/install/node-outdated/compose.yml run --rm install-test
+
+services:
+  install-test:
+    image: node:20-bookworm-slim
+    environment:
+      DBX_HOME: /opt/dbx
+    volumes:
+      - ../../../install.sh:/workspace/install.sh:ro
+      - ../../../dist:/workspace/dist:ro
+      - ../../../package.json:/workspace/package.json:ro
+      - ../test-install.sh:/workspace/test.sh:ro
+    command: ["bash", "/workspace/test.sh"]

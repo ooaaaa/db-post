@@ -13,7 +13,10 @@
   "scripts": {
     "dev": "tsx watch service/src/index.ts",
     "build": "tsc -p service/tsconfig.json",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "typecheck": "tsc -p service/tsconfig.test.json --noEmit",
+    "test": "tsx --test \"service/test/**/*.test.ts\"",
+    "test:watch": "tsx --test --watch \"service/test/**/*.test.ts\""
   },
   "engines": {
     "node": ">=22.5.0"
@@ -29,7 +32,8 @@
     "mysql2": "^3.22.5",
     "neo4j-driver": "^6.2.0",
     "oracledb": "^7.0.0",
-    "pg": "^8.13.0"
+    "pg": "^8.13.0",
+    "zod": "^4.6.5"
   },
   "devDependencies": {
     "@types/mssql": "^12.3.0",

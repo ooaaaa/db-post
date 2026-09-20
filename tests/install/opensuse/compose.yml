@@ -1,0 +1,17 @@
+# openSUSE Leap 15.6 安装测试
+# libc: glibc / 包管理器: zypper (MirrorCache) / Node.js: 官方预编译包
+#
+# 用法:
+#   docker compose -f tests/install/opensuse/compose.yml run --rm install-test
+
+services:
+  install-test:
+    image: opensuse/leap:15.6
+    environment:
+      DBX_HOME: /opt/dbx
+    volumes:
+      - ../../../install.sh:/workspace/install.sh:ro
+      - ../../../dist:/workspace/dist:ro
+      - ../../../package.json:/workspace/package.json:ro
+      - ../test-install.sh:/workspace/test.sh:ro
+    command: ["bash", "/workspace/test.sh"]
