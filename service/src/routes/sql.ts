@@ -17,6 +17,7 @@ import {
   encodeNdjson,
 } from '../lib/sql-exec.js'
 import type { SqlSession } from '../drivers/sql/types.js'
+import { classifyError } from '../lib/error-class.js'
 
 /** NDJSON 模式下的行数上限，与 maxRows 的上限一致 */
 const NDJSON_MAX_ROWS = 10000
@@ -119,10 +120,11 @@ async function handleSql(c: Context) {
 /** 把驱动错误映射为统一错误响应 */
 function failFromError(c: Context, err: unknown) {
   if (err instanceof QueryError) {
-    return fail(c, { code: classifyError(err.message), message: err.message, duration: err.duration })
+    // 连接阶段的错误统一归类为 CONNECTION_ERROR，客户端据此核对地址与凭据；
+    // 语句执行阶段再按错误信息区分超时与查询错误
+    const code = err.phase === 'connect' ? 'CONNECTION_ERROR' : classifyError(err.message)
+    return fail(c, { code, message: err.message, duration: err.duration })
   }
   const message = err instanceof Error ? err.message : String(err)
   return fail(c, { code: 'INTERNAL_ERROR', message })
 }
-
-export { isConnectionError, isTimeoutError } from '../lib/error-class.js'

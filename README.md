@@ -2,51 +2,61 @@
 
 面向网络隔离环境的数据库 HTTP 网关。服务端部署在能够访问数据库的服务器上；Agent 加载对应 Skill 后调用 HTTP API；人类通过 Web 页面使用同一套 API。
 
-![db-post 架构图](docs/架构图.svg)
+![db-post 架构图](docs/design/架构图.svg)
 
 ## 快速开始
 
 ### 服务端
 
-在能够访问目标数据库的 Linux 或 macOS 服务器上安装（需要 Node.js >= 22.5.0，脚本会自动安装）：
+在能够访问目标数据库的 Linux 或 macOS 服务器上执行（最小化镜像也可以，脚本会自行安装 curl、tar、Node.js）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ooaaaa/db-post/main/install.sh | sh
 ```
 
-没有 `curl` 时先按系统安装：
+脚本会依次完成：系统检测、镜像源探测（自动选择最快的国内外镜像）、基础工具安装、Node.js 安装、`db-post` 安装、cloudflared 安装（用于临时公网穿透）。系统包使用临时镜像配置，不改写服务器原有软件源。安装完成后：
 
-```bash
-# Debian / Ubuntu
-sudo apt-get update && sudo apt-get install -y curl
+1. 生成一个临时 Token，写入 `~/.dbx/env.sh` 和 `~/.dbx/token`
+2. 后台启动服务，并通过 cloudflared 建立临时公网穿透
+3. 输出启动结果：
 
-# CentOS / RHEL / Rocky Linux / AlmaLinux
-sudo dnf install -y curl
-
-# 旧版 CentOS / RHEL
-sudo yum install -y curl
-
-# Alpine Linux
-sudo apk add curl
-
-# Arch Linux
-sudo pacman -Sy --noconfirm curl
-
-# openSUSE
-sudo zypper install -y curl
+```text
+=========================================
+  db-post 启动成功
+=========================================
+  Token     : 3f2a1c...（自动生成的临时 Token）
+  本机访问  : http://localhost:3901/api
+  内网访问  : http://172.17.0.2:3901/api
+  公网访问  : https://xxxx.trycloudflare.com/api
+  健康检查  : http://localhost:3901/api/health
+-----------------------------------------
+  服务日志  : ~/.dbx/db-post.log
+  停止服务  : kill $(cat ~/.dbx/db-post.pid)
+  环境变量  : source ~/.dbx/env.sh
+=========================================
 ```
 
-安装脚本会依次完成：系统检测、镜像源探测（自动选择最快的国内外镜像）、基础工具安装、Node.js 安装、`db-post` 安装和 cloudflared 安装（用于临时公网穿透）。系统包使用临时镜像配置，不改写服务器原有软件源。
-
-设置 Token 并启动：
+安装过程写入 `~/.dbx/install.log`。脚本失败时会输出失败阶段、退出码、日志位置和日志末尾；需要每条命令的执行过程时加 `DBX_DEBUG=1`：
 
 ```bash
+DBX_DEBUG=1 sh install.sh
+```
+
+只安装、不自动启动：
+
+```bash
+DBX_AUTOSTART=0 sh install.sh
+```
+
+手动启动、指定自己的 Token 或关闭穿透：
+
+```bash
+source ~/.dbx/env.sh
+
+# 使用自定义 Token 启动
 DBX_TOKEN='your-strong-token' db-post
-```
 
-关闭临时公网穿透：
-
-```bash
+# 关闭临时公网穿透
 DBX_TUNNEL=0 DBX_TOKEN='your-strong-token' db-post
 ```
 
@@ -62,17 +72,20 @@ curl -fsS http://localhost:3901/api/health
 
 | 变量 | 说明 | 默认值 |
 |---|---|---|
-| `PORT` | 监听端口 | `3901` |
-| `DBX_TOKEN` | 访问 Token | `dbx`（仅限开发） |
+| `PORT` | 监听端口 | `3901`（被占用时自动尝试 3902–3910） |
+| `DBX_TOKEN` | 访问 Token，必填；未设置时服务拒绝启动，首尾空白会自动去除 | 无默认值（安装脚本自动生成临时 Token） |
 | `DBX_TUNNEL` | 是否启用 cloudflared 临时穿透 | `1`（启用），设置 `0` 或 `false` 关闭 |
+| `DBX_AUTOSTART` | 安装完成后是否自动启动 | `1`（启用），设置 `0` 只安装 |
+| `DBX_DEBUG` | 是否输出命令执行跟踪 | `0` |
+| `DBX_TRUST_PROXY` | 设为 `1` 时始终信任反代透传的来源 IP 头；隧道模式下仅在直连对端为回环地址时信任 | `0`（关闭） |
 
-启动后会检测 cloudflared 并尝试建立临时隧道，获取一个 `*.trycloudflare.com` 公网域名。启动信息会展示本机、内网和公网访问地址。
+启动后会检测 cloudflared 并尝试建立临时隧道，获取一个 `*.trycloudflare.com` 公网域名。启动信息会展示本机、内网和公网访问地址。`DBX_TOKEN` 必须显式设置，未设置时服务拒绝启动并提示生成命令：`DBX_TOKEN=$(openssl rand -hex 16) db-post`。
 
 ### Agent
 
-从当前项目的 [`skill/`](skill/README.md) 目录下载目标数据库对应的 Skill，安装到 Agent 的 Skill 目录即可。
+从当前项目下载 [`skill/db-post`](skill/db-post/SKILL.md) 目录，安装到 Agent 的 Skill 目录即可。一个 Skill 覆盖全部数据源，按需读取 `references/` 下对应文件。
 
-首次使用时，Skill 会依次询问网关地址、Token 和数据库连接信息，然后调用 API，无需提前配置环境变量。
+Skill 优先读当前目录的 `.db-post.env`（`DB_POST_URL`、`DBX_TOKEN`），没有时再询问网关地址、Token 和数据库连接信息，无需提前配置环境变量。
 
 ### Web
 
@@ -90,16 +103,16 @@ pnpm dev
 
 ## 支持的数据源
 
-| 类型 | 数据源 | API 路径 | Skill |
+| 类型 | 数据源 | API 路径 | Skill reference |
 |---|---|---|---|
-| 关系型数据库 | PostgreSQL、MySQL、SQLite、SQL Server、Oracle | `POST /api/sql/{dbType}` | [`db-post-sql`](skill/db-post-sql/SKILL.md) |
-| 缓存 | Redis | `POST /api/redis/command` | [`db-post-redis`](skill/db-post-redis/SKILL.md) |
-| 文档数据库 | MongoDB | `POST /api/mongodb/command` | [`db-post-mongodb`](skill/db-post-mongodb/SKILL.md) |
-| 图数据库 | Neo4j | `POST /api/neo4j/cypher` | [`db-post-neo4j`](skill/db-post-neo4j/SKILL.md) |
-| 搜索引擎 | Elasticsearch | `POST /api/elasticsearch/request` | [`db-post-elasticsearch`](skill/db-post-elasticsearch/SKILL.md) |
-| 宽表数据库 | HBase | `POST /api/hbase/action` | [`db-post-hbase`](skill/db-post-hbase/SKILL.md) |
-| 向量数据库 | Milvus | `POST /api/milvus/action` | [`db-post-milvus`](skill/db-post-milvus/SKILL.md) |
-| 消息队列 | Kafka、RabbitMQ、RocketMQ | `POST /api/mq/{mqType}/admin` | [`db-post-mq`](skill/db-post-mq/SKILL.md) |
+| 关系型数据库 | PostgreSQL、MySQL、SQLite、SQL Server、Oracle | `POST /api/sql/{dbType}` | [`references/sql.md`](skill/db-post/references/sql.md) |
+| 缓存 | Redis | `POST /api/redis/command` | [`references/redis.md`](skill/db-post/references/redis.md) |
+| 文档数据库 | MongoDB | `POST /api/mongodb/command` | [`references/mongodb.md`](skill/db-post/references/mongodb.md) |
+| 图数据库 | Neo4j | `POST /api/neo4j/cypher` | [`references/neo4j.md`](skill/db-post/references/neo4j.md) |
+| 搜索引擎 | Elasticsearch | `POST /api/elasticsearch/request` | [`references/elasticsearch.md`](skill/db-post/references/elasticsearch.md) |
+| 宽表数据库 | HBase | `POST /api/hbase/action` | [`references/hbase.md`](skill/db-post/references/hbase.md) |
+| 向量数据库 | Milvus | `POST /api/milvus/action` | [`references/milvus.md`](skill/db-post/references/milvus.md) |
+| 消息队列 | Kafka、RabbitMQ、RocketMQ | `POST /api/mq/{mqType}/admin` | [`references/mq.md`](skill/db-post/references/mq.md) |
 
 所有接口使用统一响应结构：成功 `{ "ok": true, "data": ... }`，失败 `{ "ok": false, "error": { "code": "...", "message": "..." } }`。
 
@@ -124,9 +137,15 @@ pnpm dev
 
 # 构建
 pnpm build
+
+# 单元测试
+pnpm test
+
+# 全量测试（单测 + 本地 + 接口级 + 驱动级，未就绪的容器自动跳过）
+bash tests/run-all.sh
 ```
 
-本地数据库使用 `docker/` 下的 compose 文件启动（PostgreSQL、MySQL、MongoDB、Kafka、Elasticsearch、HBase、Milvus、SQL Server）。
+本地数据库统一使用 `docker/<db>/<db>-<version>.yml` 启动，一库一目录、一版本一文件，启动方式与版本清单见 [docker/README.md](docker/README.md)。
 
 项目采用 MIT License。
 

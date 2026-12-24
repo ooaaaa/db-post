@@ -27,6 +27,7 @@ const CONNECTION_PATTERNS = [
   'wrongpass',
   'noauth',
   'fetch failed',
+  'connection error',
   '连接失败',
   '没有可用的 nameserver',
 ]

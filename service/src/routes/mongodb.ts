@@ -7,6 +7,7 @@ import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
 import { parseBody } from '../lib/validate.js'
 import { mongodbRequestSchema } from '../schemas/mongodb.js'
+import { classifyError } from '../lib/error-class.js'
 
 export const mongodbRoutes = new Hono()
 
@@ -63,11 +64,7 @@ mongodbRoutes.post('/command', async (c) => {
     const message = err instanceof Error ? err.message : String(err)
     console.log(`[MongoDB] ERR ${duration}ms: ${message}`)
 
-    if (message.includes('ECONNREFUSED') || message.includes('ETIMEDOUT') || message.includes('ENOTFOUND') ||
-        message.includes('Server selection timed out') || message.includes('connect')) {
-      return fail(c, { code: 'CONNECTION_ERROR', message, duration })
-    }
-    return fail(c, { code: 'QUERY_ERROR', message, duration })
+    return fail(c, { code: classifyError(message), message, duration })
   } finally {
     await client?.close().catch(() => {})
   }

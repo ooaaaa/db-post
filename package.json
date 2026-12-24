@@ -1,22 +1,57 @@
 {
   "name": "db-post",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "网络隔离环境的数据库代理网关，将数据库协议转换为 HTTP API",
   "type": "module",
   "bin": {
     "db-post": "./dist/index.js"
   },
   "files": [
-    "dist",
+    "dist/**/*.js",
+    "dist/**/*.d.ts",
+    "skill",
     "README.md"
   ],
+  "keywords": [
+    "database",
+    "gateway",
+    "http-api",
+    "postgres",
+    "mysql",
+    "redis",
+    "mongodb",
+    "neo4j",
+    "elasticsearch",
+    "hbase",
+    "milvus",
+    "kafka",
+    "agent-skill",
+    "network-isolation"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ooaaaa/db-post.git"
+  },
+  "homepage": "https://github.com/ooaaaa/db-post#readme",
+  "bugs": {
+    "url": "https://github.com/ooaaaa/db-post/issues"
+  },
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
   "scripts": {
     "dev": "tsx watch service/src/index.ts",
     "build": "tsc -p service/tsconfig.json",
+    "prepack": "npm run build",
+    "publish:npm": "bash scripts/publish.sh",
     "start": "node dist/index.js",
     "typecheck": "tsc -p service/tsconfig.test.json --noEmit",
     "test": "tsx --test \"service/test/**/*.test.ts\"",
-    "test:watch": "tsx --test --watch \"service/test/**/*.test.ts\""
+    "test:watch": "tsx --test --watch \"service/test/**/*.test.ts\"",
+    "test:api": "bash tests/api/run-all.sh",
+    "test:integration": "bash tests/integration/test-drivers.sh",
+    "test:all": "bash tests/run-all.sh"
   },
   "engines": {
     "node": ">=22.5.0"

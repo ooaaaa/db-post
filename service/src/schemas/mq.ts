@@ -44,11 +44,16 @@ export const rabbitmqConnectionSchema = z.object({
 })
 
 /** RocketMQ 连接参数 */
-export const rocketmqConnectionSchema = z.object({
-  namesrvAddr: addressListSchema(';'),
-  accessKey: z.string().min(1).nullish(),
-  secretKey: z.string().min(1).nullish(),
-})
+export const rocketmqConnectionSchema = z
+  .object({
+    namesrvAddr: addressListSchema(';'),
+    accessKey: z.string().min(1).nullish(),
+    secretKey: z.string().min(1).nullish(),
+  })
+  .refine((v) => Boolean(v.accessKey) === Boolean(v.secretKey), {
+    message: 'accessKey 与 secretKey 必须同时提供',
+    path: ['accessKey'],
+  })
 
 export const mqTypeSchema = z.enum(['kafka', 'rabbitmq', 'rocketmq'])
 export type MqTypeName = z.infer<typeof mqTypeSchema>

@@ -8,7 +8,7 @@ export async function loginAndSetup(page: Page) {
   await page.goto('/');
   await page.evaluate(() => {
     // 设置 token
-    localStorage.setItem('dbx_token', 'dbx');
+    localStorage.setItem('db_post_token', 'test-token-123');
     // 设置连接
     const conn = {
       id: 'test-pg',

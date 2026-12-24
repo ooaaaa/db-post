@@ -80,6 +80,17 @@ describe('元数据类 action', () => {
     assert.equal(active.calls[0].method, 'GET')
   })
 
+  it('指定 namespace 时使用 namespace:table 路径', async () => {
+    active = mockFetch([{ match: '/app:t/schema', response: { json: { name: 'app:t' } } }])
+    const res = await postJson(app, '/api/hbase/action', {
+      connection: { ...conn, namespace: 'app' },
+      action: 'tableSchema',
+      params: { table: 't' },
+    })
+    assert.equal(res.body.ok, true)
+    assert.match(active.calls[0].url, /\/app:t\/schema$/)
+  })
+
   it('restUrl 末尾斜杠不产生双斜杠', async () => {
     active = mockFetch([{ match: '/t/schema', response: { json: {} } }])
     await postJson(app, '/api/hbase/action', {

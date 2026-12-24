@@ -687,3 +687,46 @@ describe('selectQueue', () => {
     assert.throws(() => selectQueue(queues, 9), /不存在队列 9/)
   })
 })
+
+describe('ACL 签名', () => {
+  const topicListResponse = okResponse({ topicList: ['T'] })
+
+  it('同时提供 accessKey 与 secretKey 时附加签名字段', async () => {
+    const { invoker, calls } = fakeInvoker({
+      [RequestCode.GET_ALL_TOPIC_LIST_FROM_NAMESERVER]: topicListResponse,
+    })
+    await createRocketmqDriver(invoker).admin(
+      { namesrvAddr: NAMESRV, accessKey: 'ak', secretKey: 'sk' },
+      'listTopics',
+      {},
+      5000,
+    )
+
+    assert.equal(calls[0].extFields.AccessKey, 'ak')
+    // HMAC-SHA1 输出 20 字节，Base64 后固定 28 字符
+    assert.match(calls[0].extFields.Signature, /^[A-Za-z0-9+/]{27}=$/)
+  })
+
+  it('未提供凭证时不附加签名字段', async () => {
+    const { invoker, calls } = fakeInvoker({
+      [RequestCode.GET_ALL_TOPIC_LIST_FROM_NAMESERVER]: topicListResponse,
+    })
+    await createRocketmqDriver(invoker).admin(conn, 'listTopics', {}, 5000)
+
+    assert.equal(calls[0].extFields.AccessKey, undefined)
+    assert.equal(calls[0].extFields.Signature, undefined)
+  })
+
+  it('每个请求的签名随字段变化', async () => {
+    const { invoker, calls } = fakeInvoker({
+      [RequestCode.GET_ROUTEINFO_BY_TOPIC]: okResponse({ brokerDatas: [], queueDatas: [] }),
+    })
+    const driver = createRocketmqDriver(invoker)
+    const aclConn = { namesrvAddr: NAMESRV, accessKey: 'ak', secretKey: 'sk' }
+
+    await driver.admin(aclConn, 'topicRoute', { topic: 'A' }, 5000).catch(() => {})
+    await driver.admin(aclConn, 'topicRoute', { topic: 'B' }, 5000).catch(() => {})
+
+    assert.notEqual(calls[0].extFields.Signature, calls[1].extFields.Signature)
+  })
+})

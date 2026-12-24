@@ -8,7 +8,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { sqlRoutes, isConnectionError, isTimeoutError } from '../../src/routes/sql.js'
+import { sqlRoutes } from '../../src/routes/sql.js'
+import { isConnectionError, isTimeoutError } from '../../src/lib/error-class.js'
 import { mountRoute, postJson, TEST_TOKEN } from '../helpers/app.js'
 
 const app = mountRoute('/api', sqlRoutes)

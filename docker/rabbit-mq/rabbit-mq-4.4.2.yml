@@ -1,0 +1,22 @@
+# RabbitMQ 4.4.2（含 Management API）
+# 启动：docker compose -f docker/rabbit-mq/rabbit-mq-4.4.2.yml up -d
+
+name: dbx-rabbitmq-4
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.4.2-management
+    container_name: dbx-rabbitmq-4.4.2
+    ports:
+      - "${DBX_RABBITMQ_AMQP_PORT:-5672}:5672"
+      - "${DBX_RABBITMQ_HTTP_PORT:-15672}:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: ${DBX_RABBITMQ_USER:-guest}
+      RABBITMQ_DEFAULT_PASS: ${DBX_RABBITMQ_PASSWORD:-guest}
+    volumes:
+      - ./data/4.4.2:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 5s
+      timeout: 10s
+      retries: 30

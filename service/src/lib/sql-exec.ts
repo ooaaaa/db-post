@@ -79,7 +79,19 @@ export function extractServerVersion(result: QueryResult): string | undefined {
 /** 执行连通性探测 */
 export async function pingSession(session: SqlSession, driver: DbDriver): Promise<PingResult> {
   const start = Date.now()
-  const result = await session.query(driver.dialect.pingSql, 1)
+  let result: QueryResult
+  try {
+    result = await session.query(driver.dialect.pingSql, 1)
+  } catch (err) {
+    const fallback = driver.dialect.pingFallbackSql
+    if (!fallback) throw err
+    try {
+      result = await session.query(fallback, 1)
+    } catch {
+      // 回退也失败时抛原始错误，避免掩盖真实原因
+      throw err
+    }
+  }
   return {
     ok: true,
     duration: Date.now() - start,
@@ -103,11 +115,14 @@ export function toNdjsonLine(value: unknown): string {
  * 首行输出元信息，其后每行一条数据
  */
 export function encodeNdjson(result: QueryResult): string {
+  // 带上 totalFetched 与 truncated，客户端才能判断 10000 行硬上限是否发生截断
   const meta = {
     type: 'meta' as const,
     columns: result.columns,
     rowCount: result.rowCount,
     command: result.command,
+    totalFetched: result.totalFetched,
+    truncated: result.truncated,
     duration: result.duration,
   }
   const lines = [toNdjsonLine(meta)]

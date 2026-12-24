@@ -18,13 +18,19 @@ export interface QueryResult {
   message?: string
 }
 
+/** 错误阶段：连接建立失败，或语句执行失败 */
+export type QueryErrorPhase = 'connect' | 'query'
+
 /** 查询错误 */
 export class QueryError extends Error {
   duration: number
-  constructor(message: string, duration: number) {
+  /** 连接建立阶段的错误应归类为 CONNECTION_ERROR，而不是按消息猜测 */
+  phase: QueryErrorPhase
+  constructor(message: string, duration: number, phase: QueryErrorPhase = 'query') {
     super(message)
     this.name = 'QueryError'
     this.duration = duration
+    this.phase = phase
   }
 }
 
@@ -45,6 +51,8 @@ export interface SqlSession {
 export interface SqlDialect {
   /** 连通性探测语句 */
   pingSql: string
+  /** 主探测语句权限不足时的回退语句，可选 */
+  pingFallbackSql?: string
   /** 开启事务 */
   beginSql: string
   /** 提交事务 */

@@ -8,6 +8,7 @@ import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
 import { parseBody } from '../lib/validate.js'
 import { hbaseRequestSchema, type HbaseRequest } from '../schemas/hbase.js'
+import { classifyError } from '../lib/error-class.js'
 import {
   parseRowResponse,
   parseScanResponse,
@@ -15,6 +16,7 @@ import {
   buildTableSchema,
   buildRowPath,
   buildScannerBody,
+  qualifiedTable,
 } from '../lib/hbase-codec.js'
 
 /** REST Gateway 不具备的能力，明确报错而非返回假成功 */
@@ -55,13 +57,9 @@ hbaseRoutes.post('/action', async (c) => {
     const message = err instanceof Error ? err.message : String(err)
     console.log(`[HBase] ERR ${duration}ms: ${message}`)
 
-    if (message.includes('fetch failed') || message.includes('ECONNREFUSED') || message.includes('ENOTFOUND')) {
-      return fail(c, { code: 'CONNECTION_ERROR', message, duration })
-    }
-    if (message.includes('timed out') || message.includes('timeout') || message.includes('AbortError')) {
-      return fail(c, { code: 'QUERY_TIMEOUT', message: `操作超时（${reqTimeout}ms）`, duration })
-    }
-    return fail(c, { code: 'QUERY_ERROR', message, duration })
+    const code = classifyError(message)
+    const display = code === 'QUERY_TIMEOUT' ? `操作超时（${reqTimeout}ms）` : message
+    return fail(c, { code, message: display, duration })
   }
 })
 
@@ -73,6 +71,8 @@ async function executeHBaseAction(
 ): Promise<unknown> {
   const headers: Record<string, string> = { Accept: 'application/json', 'Content-Type': 'application/json' }
   const signal = AbortSignal.timeout(timeout)
+  // 命名空间通过 `namespace:table` 拼进 REST 路径
+  const tableName = (table: string) => qualifiedTable(request.connection.namespace, table)
 
   switch (request.action) {
     case 'clusterStatus':
@@ -85,30 +85,31 @@ async function executeHBaseAction(
       return parseResponse(await fetch(`${baseUrl}/namespaces`, { headers, signal }))
 
     case 'tableSchema':
-      return parseResponse(await fetch(`${baseUrl}/${request.params.table}/schema`, { headers, signal }))
+      return parseResponse(await fetch(`${baseUrl}/${tableName(request.params.table)}/schema`, { headers, signal }))
 
     case 'createTable': {
       const { table, columnFamilies } = request.params
-      const res = await fetch(`${baseUrl}/${table}/schema`, {
+      const qualified = tableName(table)
+      const res = await fetch(`${baseUrl}/${qualified}/schema`, {
         method: 'PUT',
         headers,
         signal,
-        body: JSON.stringify(buildTableSchema(table, columnFamilies)),
+        body: JSON.stringify(buildTableSchema(qualified, columnFamilies)),
       })
       await ensureOk(res, '创建表失败')
-      return { table, success: true }
+      return { table: qualified, success: true }
     }
 
     case 'deleteTable': {
       const { table } = request.params
-      const res = await fetch(`${baseUrl}/${table}/schema`, { method: 'DELETE', headers, signal })
+      const res = await fetch(`${baseUrl}/${tableName(table)}/schema`, { method: 'DELETE', headers, signal })
       await ensureOk(res, '删除表失败')
-      return { table, success: true }
+      return { table: tableName(table), success: true }
     }
 
     case 'get': {
       const { table, rowKey, columns } = request.params
-      const res = await fetch(buildRowPath(baseUrl, table, rowKey, columns), { headers, signal })
+      const res = await fetch(buildRowPath(baseUrl, tableName(table), rowKey, columns), { headers, signal })
       if (res.status === 404) return { rowKey, cells: [] }
       return parseRowResponse(await parseResponse(res), rowKey)
     }
@@ -116,8 +117,9 @@ async function executeHBaseAction(
     case 'scan': {
       const { table, startRow, stopRow, columns } = request.params
       const limit = request.params.limit ?? 500
+      const qualified = tableName(table)
 
-      const createRes = await fetch(`${baseUrl}/${table}/scanner`, {
+      const createRes = await fetch(`${baseUrl}/${qualified}/scanner`, {
         method: 'PUT',
         headers,
         signal,
@@ -143,7 +145,7 @@ async function executeHBaseAction(
 
     case 'put': {
       const { table, rowKey, cells } = request.params
-      const res = await fetch(`${baseUrl}/${table}/${encodeURIComponent(rowKey)}`, {
+      const res = await fetch(`${baseUrl}/${tableName(table)}/${encodeURIComponent(rowKey)}`, {
         method: 'PUT',
         headers,
         signal,
@@ -155,7 +157,7 @@ async function executeHBaseAction(
 
     case 'delete': {
       const { table, rowKey, columns } = request.params
-      const res = await fetch(buildRowPath(baseUrl, table, rowKey, columns), {
+      const res = await fetch(buildRowPath(baseUrl, tableName(table), rowKey, columns), {
         method: 'DELETE',
         headers,
         signal,

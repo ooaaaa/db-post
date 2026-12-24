@@ -237,7 +237,7 @@ start_service() {
 
   echo "启动 service (PORT=$SERVICE_PORT)..."
   DBX_TOKEN="$DBX_TOKEN" PORT="$SERVICE_PORT" DBX_TUNNEL=0 \
-    "$PROJECT_DIR/service/node_modules/.bin/tsx" "$PROJECT_DIR/service/src/index.ts" &
+    "$PROJECT_DIR/node_modules/.bin/tsx" "$PROJECT_DIR/service/src/index.ts" &
   SERVICE_PID=$!
 
   local waited=0

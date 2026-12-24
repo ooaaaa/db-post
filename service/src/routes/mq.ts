@@ -8,6 +8,7 @@ import { Hono, type Context } from 'hono'
 import { getMqDriver, MqError } from '../drivers/mq/index.js'
 import { ok, fail } from '../lib/response.js'
 import { parseBody, validate } from '../lib/validate.js'
+import { classifyError } from '../lib/error-class.js'
 import {
   mqTypeSchema,
   mqAdminRequestSchema,
@@ -80,35 +81,6 @@ async function handle(c: Context, kind: 'admin' | 'message') {
     const errDuration = err instanceof MqError && err.duration > 0 ? err.duration : duration
     console.log(`[MQ:${mqType}] ${kind} ERR ${errDuration}ms: ${message}`)
 
-    if (isConnectionError(message)) {
-      return fail(c, { code: 'CONNECTION_ERROR', message, duration: errDuration })
-    }
-    if (isTimeoutError(message)) {
-      return fail(c, { code: 'QUERY_TIMEOUT', message, duration: errDuration })
-    }
-    return fail(c, { code: 'QUERY_ERROR', message, duration: errDuration })
+    return fail(c, { code: classifyError(message), message, duration: errDuration })
   }
-}
-
-/** 连接类错误特征 */
-export function isConnectionError(message: string): boolean {
-  return (
-    message.includes('ECONNREFUSED') ||
-    message.includes('ENOTFOUND') ||
-    message.includes('EHOSTUNREACH') ||
-    message.includes('连接失败') ||
-    message.includes('没有可用的 NameServer') ||
-    message.includes('fetch failed') ||
-    message.includes('Connection error')
-  )
-}
-
-/** 超时类错误特征 */
-export function isTimeoutError(message: string): boolean {
-  return (
-    message.includes('请求超时') ||
-    message.includes('ETIMEDOUT') ||
-    message.includes('timed out') ||
-    message.includes('Timeout')
-  )
 }

@@ -4,12 +4,16 @@
 
 ```
 tests/
+├── run-all.sh                   # 全量入口：单测 + 本地 + 接口级 + 驱动级
 ├── local/                       # 本机测试（需 Node.js >= 22）
 │   ├── test-local.sh            # 编译、ESM 路径、node:sqlite、基础 API
 │   ├── test-sqlite-edge.sh      # SQLite 边界：RETURNING、BLOB、大整数、并发
 │   └── concurrent-write.mjs     # 并发写入辅助脚本
+├── api/                         # 接口级集成测试（HTTP 契约）
+│   ├── run-all.sh               # 按端口可用性自动跳过
+│   ├── lib.sh                   # 请求与断言工具
+│   └── test-*.sh                # 每个数据源一个脚本
 ├── integration/                 # 数据库驱动集成测试
-│   ├── compose.yml              # PostgreSQL / MySQL / SQL Server / Redis / MongoDB / Neo4j / Elasticsearch
 │   └── test-drivers.sh
 └── install/                     # install.sh 多发行版安装测试
     ├── test-install.sh          # 容器内通用测试脚本
@@ -23,6 +27,22 @@ tests/
 ```
 
 容器共享宿主内核，安装用例的实际差异是发行版、libc 和包管理器，不是内核版本。
+依赖容器统一使用 `docker/<db>/<db>-<version>.yml`，不再维护单独的测试 compose。
+
+## 全量入口
+
+```bash
+bash tests/run-all.sh
+```
+
+按顺序执行单测、类型检查、构建、本地测试、接口级集成、驱动级集成。未就绪的容器套件自动跳过。
+
+## 接口级测试
+
+```bash
+bash tests/api/run-all.sh          # 全部，按端口跳过未就绪套件
+bash tests/api/test-postgres.sh    # 单个
+```
 
 ## 本机测试
 
@@ -31,12 +51,14 @@ bash tests/local/test-local.sh          # 14 项
 bash tests/local/test-sqlite-edge.sh    # 19 项
 ```
 
-## 集成测试
+## 驱动级集成测试
 
 ```bash
-docker compose -f tests/integration/compose.yml up -d
+# 先按需启动容器，例如：
+docker compose -f docker/postgres/postgres-19.0.yml up -d
+docker compose -f docker/mysql/mysql-8.4.13.1.yml up -d
+
 bash tests/integration/test-drivers.sh
-docker compose -f tests/integration/compose.yml down -v
 ```
 
 未就绪的服务会自动跳过。Oracle 需要外部实例，设置环境变量后启用：

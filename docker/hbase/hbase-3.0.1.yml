@@ -1,0 +1,29 @@
+# HBase 3.0.1 standalone + REST Gateway（自建镜像）
+# 启动：docker compose -f docker/hbase/hbase-3.0.1.yml up -d
+# 说明：Apache 不发布 HBase Docker 镜像，社区镜像停留在 1.x/2.1，
+#       因此这里从 Apache 发行包自建。首次启动会构建镜像，需下载约 400MB 发行包。
+#       镜像尚未实测，评审通过后再构建验证。
+
+name: dbx-hbase-3
+
+services:
+  hbase:
+    build:
+      context: ./3.0.1
+      dockerfile: Dockerfile
+      args:
+        HBASE_VERSION: 3.0.1
+    image: dbx/hbase:3.0.1
+    container_name: dbx-hbase-3.0.1
+    ports:
+      - "${DBX_HBASE_REST_PORT:-8080}:8080"
+      - "${DBX_HBASE_REST_INFO_PORT:-8085}:8085"
+      - "${DBX_HBASE_UI_PORT:-16010}:16010"
+    volumes:
+      - ./data/3.0.1:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/status/cluster || exit 1"]
+      interval: 10s
+      timeout: 10s
+      retries: 30
+      start_period: 30s

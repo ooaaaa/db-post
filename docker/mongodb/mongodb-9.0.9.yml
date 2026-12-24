@@ -1,0 +1,19 @@
+# MongoDB 9.0.9
+# 启动：docker compose -f docker/mongodb/mongodb-9.0.9.yml up -d
+# 说明：MongoDB 官方没有裸版本 tag，9.0.9 只发布了 9.0.9-resolute。
+
+name: dbx-mongodb-90
+
+services:
+  mongodb:
+    image: mongo:9.0.9-resolute
+    container_name: dbx-mongodb-9.0.9
+    ports:
+      - "${DBX_MONGO_PORT:-27017}:27017"
+    volumes:
+      - ./data/9.0.9:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"db.adminCommand({ping:1}).ok\" | grep -q 1"]
+      interval: 3s
+      timeout: 5s
+      retries: 30

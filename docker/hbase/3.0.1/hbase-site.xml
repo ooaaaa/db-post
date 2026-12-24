@@ -1,0 +1,27 @@
+<?xml version="1.0"?>
+<?xml-stylesheet type="text/xsl" href="configuration.xsl"?>
+<configuration>
+  <!-- standalone：内置 ZooKeeper，数据落在挂载卷 -->
+  <property>
+    <name>hbase.cluster.distributed</name>
+    <value>false</value>
+  </property>
+  <property>
+    <name>hbase.rootdir</name>
+    <value>file:///data/hbase</value>
+  </property>
+  <property>
+    <name>hbase.zookeeper.property.dataDir</name>
+    <value>/data/zookeeper</value>
+  </property>
+
+  <!-- REST Gateway -->
+  <property>
+    <name>hbase.rest.port</name>
+    <value>8080</value>
+  </property>
+  <property>
+    <name>hbase.rest.info.port</name>
+    <value>8085</value>
+  </property>
+</configuration>

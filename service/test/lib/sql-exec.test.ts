@@ -49,10 +49,11 @@ function fakeSession(options: { failOn?: string } = {}) {
 }
 
 /** 假驱动，只提供方言 */
-function fakeDriver(supportsTransaction = true): DbDriver {
+function fakeDriver(supportsTransaction = true, pingFallbackSql?: string): DbDriver {
   return {
     dialect: {
       pingSql: 'SELECT 1 AS v',
+      pingFallbackSql,
       beginSql: 'BEGIN',
       commitSql: 'COMMIT',
       rollbackSql: 'ROLLBACK',
@@ -215,6 +216,52 @@ describe('pingSession', () => {
       async close() {},
     }
     await assert.rejects(() => pingSession(session, fakeDriver()), /连不上/)
+  })
+
+  it('主探测语句权限不足时回退到备用语句', async () => {
+    const calls: string[] = []
+    const session: SqlSession = {
+      async query(sql) {
+        calls.push(sql)
+        if (sql === 'SELECT 1 AS v') throw new QueryError('ORA-00942: table or view does not exist', 2)
+        return result([{}])
+      },
+      async exec() {},
+      async close() {},
+    }
+    const ping = await pingSession(session, fakeDriver(true, 'SELECT NULL AS server_version FROM DUAL'))
+    assert.equal(ping.ok, true)
+    assert.deepEqual(calls, ['SELECT 1 AS v', 'SELECT NULL AS server_version FROM DUAL'])
+    assert.equal(ping.serverVersion, undefined)
+  })
+
+  it('主探测语句成功时不使用回退语句', async () => {
+    const calls: string[] = []
+    const session: SqlSession = {
+      async query(sql) {
+        calls.push(sql)
+        return result([{ v: 'ok' }])
+      },
+      async exec() {},
+      async close() {},
+    }
+    await pingSession(session, fakeDriver(true, 'SELECT 2 AS v'))
+    assert.deepEqual(calls, ['SELECT 1 AS v'])
+  })
+
+  it('回退语句也失败时抛原始错误', async () => {
+    const session: SqlSession = {
+      async query(sql) {
+        if (sql === 'SELECT 1 AS v') throw new QueryError('原始错误', 1)
+        throw new QueryError('回退错误', 1)
+      },
+      async exec() {},
+      async close() {},
+    }
+    await assert.rejects(
+      () => pingSession(session, fakeDriver(true, 'SELECT 2 AS v')),
+      /原始错误/,
+    )
   })
 })
 

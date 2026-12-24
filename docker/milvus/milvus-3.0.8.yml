@@ -1,0 +1,90 @@
+# Milvus 3.0.8 standalone（etcd + minio + milvus）
+# 启动：docker compose -f docker/milvus/milvus-3.0.8.yml up -d
+# 说明：结构对齐 Milvus 官方 v3.0.8 的 standalone compose；
+#       官方当时锁 v3.0.7，这里升到 v3.0.8。
+#       etcd 用 3.5 最新补丁（官方锁 3.5.25，3.5.37 为同线最新）；
+#       minio 使用官方配套的 milvusdb 分支镜像。
+
+name: dbx-milvus-3
+
+x-milvus-image: &milvus-image milvusdb/milvus:v3.0.8
+
+services:
+  milvus-volume-init:
+    image: *milvus-image
+    container_name: dbx-milvus-3.0.8-volume-init
+    user: "0:0"
+    network_mode: none
+    read_only: true
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        uid="$$(id -u milvus)"
+        gid="$$(id -g milvus)"
+        marker="/var/lib/milvus/.milvus-volume-owner-$${uid}-$${gid}"
+        if [ ! -e "$${marker}" ]; then
+          chown -R "$${uid}:$${gid}" /var/lib/milvus
+          touch "$${marker}"
+          chown "$${uid}:$${gid}" "$${marker}"
+        fi
+    volumes:
+      - ./data/3.0.8/milvus:/var/lib/milvus
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.5.37
+    container_name: dbx-milvus-3.0.8-etcd
+    environment:
+      ETCD_AUTO_COMPACTION_MODE: revision
+      ETCD_AUTO_COMPACTION_RETENTION: "1000"
+      ETCD_QUOTA_BACKEND_BYTES: "4294967296"
+      ETCD_SNAPSHOT_COUNT: "50000"
+    command: etcd -advertise-client-urls=http://etcd:2379 -listen-client-urls http://0.0.0.0:2379 --data-dir /etcd
+    volumes:
+      - ./data/3.0.8/etcd:/etcd
+    healthcheck:
+      test: ["CMD", "etcdctl", "endpoint", "health"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  minio:
+    image: milvusdb/minio:RELEASE.2024-12-18T13-15-44Z
+    container_name: dbx-milvus-3.0.8-minio
+    environment:
+      MINIO_ACCESS_KEY: ${DBX_MILVUS_MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${DBX_MILVUS_MINIO_SECRET_KEY:-minioadmin}
+    command: minio server /minio_data --console-address ":9001"
+    volumes:
+      - ./data/3.0.8/minio:/minio_data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+
+  standalone:
+    image: *milvus-image
+    container_name: dbx-milvus-3.0.8
+    depends_on:
+      - etcd
+      - minio
+    security_opt:
+      - seccomp:unconfined
+    environment:
+      MINIO_REGION: us-east-1
+      ETCD_ENDPOINTS: etcd:2379
+      MINIO_ADDRESS: minio:9000
+    command: ["milvus", "run", "standalone"]
+    ports:
+      - "${DBX_MILVUS_PORT:-19530}:19530"
+      - "${DBX_MILVUS_HTTP_PORT:-9091}:9091"
+    volumes:
+      - ./data/3.0.8/milvus:/var/lib/milvus
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9091/healthz"]
+      interval: 30s
+      timeout: 20s
+      start_period: 90s
+      retries: 3

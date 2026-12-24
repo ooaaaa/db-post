@@ -19,6 +19,7 @@ export type ErrorCode =
   | 'QUERY_ERROR'
   | 'QUERY_TIMEOUT'
   | 'UNAUTHORIZED'
+  | 'RATE_LIMITED'
   | 'INTERNAL_ERROR'
 
 /** 错误码到 HTTP 状态码映射 */
@@ -29,6 +30,7 @@ const ERROR_STATUS: Record<ErrorCode, ContentfulStatusCode> = {
   QUERY_ERROR: 400,
   QUERY_TIMEOUT: 408,
   UNAUTHORIZED: 401,
+  RATE_LIMITED: 429,
   INTERNAL_ERROR: 500,
 }
 
@@ -39,6 +41,8 @@ interface ErrorOptions {
   details?: { field: string; message: string }[]
   detail?: unknown
   statusCode?: number
+  /** 额外响应头，例如限流时的 Retry-After */
+  headers?: Record<string, string>
 }
 
 /** 错误响应 */
@@ -52,5 +56,5 @@ export function fail(c: Context, opts: ErrorOptions) {
   if (opts.details) error.details = opts.details
   if (opts.detail !== undefined) error.detail = opts.detail
   if (opts.statusCode !== undefined) error.statusCode = opts.statusCode
-  return c.json({ ok: false as const, error }, status)
+  return c.json({ ok: false as const, error }, status, opts.headers)
 }

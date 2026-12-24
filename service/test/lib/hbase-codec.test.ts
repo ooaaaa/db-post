@@ -13,6 +13,7 @@ import {
   buildTableSchema,
   buildRowPath,
   buildScannerBody,
+  qualifiedTable,
 } from '../../src/lib/hbase-codec.js'
 
 /** 构造 HBase REST 风格的 Cell */
@@ -226,5 +227,15 @@ describe('buildScannerBody', () => {
   it('startRow 为空串时仍被编码', () => {
     const body = buildScannerBody({ limit: 10, startRow: '' }) as { startRow: string }
     assert.equal(body.startRow, '')
+  })
+})
+
+describe('qualifiedTable', () => {
+  it('未指定命名空间时返回原表名', () => {
+    assert.equal(qualifiedTable(undefined, 'users'), 'users')
+  })
+
+  it('指定命名空间时拼接为 namespace:table', () => {
+    assert.equal(qualifiedTable('app', 'users'), 'app:users')
   })
 })

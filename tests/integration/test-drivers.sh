@@ -1,6 +1,6 @@
 #!/bin/bash
 # 数据库驱动集成测试
-# 前置: docker compose -f tests/integration/compose.yml up -d
+# 前置: 按需启动 docker/<db>/<db>-<version>.yml 中的容器，未就绪的会跳过
 # 用法: bash tests/integration/test-drivers.sh
 set -u
 
@@ -19,8 +19,6 @@ TEST_PORT=13904
 TOKEN=integtest
 BASE="http://localhost:${TEST_PORT}"
 
-[ ! -e "${ROOT}/node_modules" ] && ln -s service/node_modules "${ROOT}/node_modules" && LINKED=1
-
 DBX_TOKEN=$TOKEN DBX_TUNNEL=0 PORT=$TEST_PORT node "${ROOT}/dist/index.js" >/tmp/dbx-integ.log 2>&1 &
 SERVER_PID=$!
 
@@ -32,7 +30,6 @@ done
 cleanup() {
   kill $SERVER_PID 2>/dev/null
   wait $SERVER_PID 2>/dev/null || true
-  [ "${LINKED:-0}" = "1" ] && rm -f "${ROOT}/node_modules"
 }
 trap cleanup EXIT
 
@@ -64,8 +61,8 @@ port_open() {
 # ============================================================
 section "PostgreSQL"
 # ============================================================
-PG_CONN='{"host":"127.0.0.1","port":15432,"database":"dbxtest","user":"dbxtest","password":"dbxtest"}'
-if port_open 15432; then
+PG_CONN='{"host":"127.0.0.1","port":5432,"database":"postgres","user":"postgres","password":"postgres"}'
+if port_open 5432; then
   RESP=$(post /api/ping "{\"dbType\":\"postgres\",\"connection\":${PG_CONN}}")
   echo "$RESP" | grep -q '"ok":true' && pass "ping" || fail "ping: $RESP"
 
@@ -89,14 +86,14 @@ if port_open 15432; then
 
   post /api/sql/postgres "{\"connection\":${PG_CONN},\"sql\":\"DROP TABLE IF EXISTS t\"}" >/dev/null
 else
-  skip "PostgreSQL 未就绪 (127.0.0.1:15432)"
+  skip "PostgreSQL 未就绪 (127.0.0.1:5432)"
 fi
 
 # ============================================================
 section "MySQL"
 # ============================================================
-MY_CONN='{"host":"127.0.0.1","port":13306,"database":"dbxtest","user":"root","password":"dbxtest"}'
-if port_open 13306; then
+MY_CONN='{"host":"127.0.0.1","port":3306,"database":"demo","user":"root","password":"root"}'
+if port_open 3306; then
   RESP=$(post /api/ping "{\"dbType\":\"mysql\",\"connection\":${MY_CONN}}")
   echo "$RESP" | grep -q '"ok":true' && pass "ping" || fail "ping: $RESP"
 
@@ -120,14 +117,14 @@ if port_open 13306; then
 
   post /api/sql/mysql "{\"connection\":${MY_CONN},\"sql\":\"DROP TABLE IF EXISTS t\"}" >/dev/null
 else
-  skip "MySQL 未就绪 (127.0.0.1:13306)"
+  skip "MySQL 未就绪 (127.0.0.1:3306)"
 fi
 
 # ============================================================
 section "SQL Server"
 # ============================================================
-MS_CONN='{"host":"127.0.0.1","port":11433,"database":"master","user":"sa","password":"DbxTest#2024","encrypt":false,"trustServerCertificate":true}'
-if port_open 11433; then
+MS_CONN='{"host":"127.0.0.1","port":1433,"database":"master","user":"sa","password":"Dbx@Test123","encrypt":false,"trustServerCertificate":true}'
+if port_open 1433; then
   RESP=$(post /api/ping "{\"dbType\":\"mssql\",\"connection\":${MS_CONN}}")
   echo "$RESP" | grep -q '"ok":true' && pass "ping" || fail "ping: $RESP"
 
@@ -140,7 +137,7 @@ if port_open 11433; then
   RESP=$(post /api/sql/mssql "{\"connection\":${MS_CONN},\"sql\":\"SELECT * FROM nonexistent_table\"}")
   echo "$RESP" | grep -q '"ok":false' && pass "错误处理" || fail "错误处理: $RESP"
 else
-  skip "SQL Server 未就绪 (127.0.0.1:11433)"
+  skip "SQL Server 未就绪 (127.0.0.1:1433)"
 fi
 
 # ============================================================
@@ -181,8 +178,8 @@ fi
 # ============================================================
 section "Redis"
 # ============================================================
-RD_CONN='{"host":"127.0.0.1","port":16379}'
-if port_open 16379; then
+RD_CONN='{"host":"127.0.0.1","port":6379}'
+if port_open 6379; then
   RESP=$(post /api/redis/command "{\"connection\":${RD_CONN},\"command\":\"PING\"}")
   echo "$RESP" | grep -qi 'PONG' && pass "PING" || fail "PING: $RESP"
 
@@ -198,14 +195,14 @@ if port_open 16379; then
   RESP=$(post /api/redis/command "{\"connection\":${RD_CONN},\"command\":\"NOSUCHCOMMAND\"}")
   echo "$RESP" | grep -q '"ok":false' && pass "非法命令错误处理" || fail "非法命令: $RESP"
 else
-  skip "Redis 未就绪 (127.0.0.1:16379)"
+  skip "Redis 未就绪 (127.0.0.1:6379)"
 fi
 
 # ============================================================
 section "MongoDB"
 # ============================================================
-MG_CONN='{"url":"mongodb://127.0.0.1:17017","database":"dbxtest"}'
-if port_open 17017; then
+MG_CONN='{"url":"mongodb://127.0.0.1:27017","database":"dbx_test"}'
+if port_open 27017; then
   RESP=$(post /api/mongodb/command "{\"connection\":${MG_CONN},\"command\":{\"ping\":1}}")
   echo "$RESP" | grep -q '"ok":true' && pass "ping 命令" || fail "ping 命令: $RESP"
 
@@ -221,14 +218,14 @@ if port_open 17017; then
   RESP=$(post /api/mongodb/command "{\"connection\":${MG_CONN},\"command\":{\"nosuchcommand\":1}}")
   echo "$RESP" | grep -q '"ok":false' && pass "未知命令错误处理" || fail "未知命令: $RESP"
 else
-  skip "MongoDB 未就绪 (127.0.0.1:17017)"
+  skip "MongoDB 未就绪 (127.0.0.1:27017)"
 fi
 
 # ============================================================
 section "Neo4j"
 # ============================================================
-N4_CONN='{"url":"bolt://127.0.0.1:17687","username":"neo4j","password":"dbxtestpass"}'
-if port_open 17687; then
+N4_CONN='{"url":"bolt://127.0.0.1:7687","username":"neo4j","password":"neo4jtest"}'
+if port_open 7687; then
   RESP=$(post /api/neo4j/cypher "{\"connection\":${N4_CONN},\"cypher\":\"RETURN 1 AS v\"}")
   echo "$RESP" | grep -q '"v":1' && pass "RETURN 1" || fail "RETURN 1: $RESP"
 
@@ -241,14 +238,14 @@ if port_open 17687; then
   RESP=$(post /api/neo4j/cypher "{\"connection\":${N4_CONN},\"cypher\":\"INVALID CYPHER\"}")
   echo "$RESP" | grep -q '"ok":false' && pass "语法错误处理" || fail "语法错误: $RESP"
 else
-  skip "Neo4j 未就绪 (127.0.0.1:17687)"
+  skip "Neo4j 未就绪 (127.0.0.1:7687)"
 fi
 
 # ============================================================
 section "Elasticsearch"
 # ============================================================
-ES_CONN='{"url":"http://127.0.0.1:19200"}'
-if port_open 19200; then
+ES_CONN='{"url":"http://127.0.0.1:9200"}'
+if port_open 9200; then
   RESP=$(post /api/elasticsearch/request "{\"connection\":${ES_CONN},\"method\":\"GET\",\"path\":\"/_cluster/health\"}")
   echo "$RESP" | grep -q '"ok":true' && pass "集群健康" || fail "集群健康: $RESP"
 
@@ -261,7 +258,7 @@ if port_open 19200; then
   RESP=$(post /api/elasticsearch/request "{\"connection\":${ES_CONN},\"method\":\"DELETE\",\"path\":\"/dbxtest\"}")
   echo "$RESP" | grep -q '"ok":true' && pass "删除索引" || fail "删除索引: $RESP"
 else
-  skip "Elasticsearch 未就绪 (127.0.0.1:19200)"
+  skip "Elasticsearch 未就绪 (127.0.0.1:9200)"
 fi
 
 # ============================================================

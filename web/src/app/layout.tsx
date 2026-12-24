@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { AuthDialog } from "@/components/auth-dialog";
 
 export const metadata: Metadata = {
   title: "DBX - 数据源管理工具",
@@ -11,6 +12,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="zh-CN">
       <body className="h-screen overflow-hidden antialiased">
         {children}
+        <AuthDialog />
       </body>
     </html>
   );

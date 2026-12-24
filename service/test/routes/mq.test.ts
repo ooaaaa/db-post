@@ -5,7 +5,8 @@
 
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { mqRoutes, isConnectionError, isTimeoutError } from '../../src/routes/mq.js'
+import { mqRoutes } from '../../src/routes/mq.js'
+import { isConnectionError, isTimeoutError } from '../../src/lib/error-class.js'
 import { mountRoute, postJson } from '../helpers/app.js'
 
 const app = mountRoute('/api/mq', mqRoutes)

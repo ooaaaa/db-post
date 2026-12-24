@@ -89,6 +89,35 @@ describe('rocketmq 连接参数', () => {
       true,
     )
   })
+
+  it('accessKey 与 secretKey 同时提供时通过', () => {
+    assert.equal(
+      schema.safeParse({
+        connection: { ...rocketConn, accessKey: 'ak', secretKey: 'sk' },
+        action: 'listTopics',
+      }).success,
+      true,
+    )
+  })
+
+  it('只提供 accessKey 时失败', () => {
+    const r = schema.safeParse({
+      connection: { ...rocketConn, accessKey: 'ak' },
+      action: 'listTopics',
+    })
+    assert.equal(r.success, false)
+    assert.equal(r.error?.issues[0].path.join('.'), 'connection.accessKey')
+  })
+
+  it('只提供 secretKey 时失败', () => {
+    assert.equal(
+      schema.safeParse({
+        connection: { ...rocketConn, secretKey: 'sk' },
+        action: 'listTopics',
+      }).success,
+      false,
+    )
+  })
 })
 
 describe('admin action 白名单按 mqType 区分', () => {

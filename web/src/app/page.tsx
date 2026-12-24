@@ -1,7 +1,6 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import { useRouter } from "next/navigation";
 import { Code, X, Plus, Command as CommandIcon, Table2 } from "lucide-react";
 import { ActivityBar, type PanelView } from "@/components/activity-bar";
 import { Sidebar } from "@/components/sidebar/index";
@@ -20,6 +19,12 @@ import {
   type Connection,
 } from "@/lib/store";
 import { migrateFromLocalStorage } from "@/lib/storage/history-db";
+import {
+  clearStoredToken,
+  getStoredToken,
+  handleUnauthorized,
+  verifyToken,
+} from "@/lib/api/auth-session";
 import {
   encodeToUrl,
   decodeFromUrl,
@@ -111,7 +116,6 @@ function findTabFromUrl(
 }
 
 export default function Home() {
-  const router = useRouter();
   const [connections, setConnections] = useState<Connection[]>([]);
   const [tabs, setTabs] = useState<TabItem[]>(() => {
     if (typeof window === 'undefined') return [{ id: 'sql-1', type: 'sql' as const, label: '查询 1' }];
@@ -161,19 +165,30 @@ export default function Home() {
   const [urlStateReady, setUrlStateReady] = useState(false);
 
   useEffect(() => {
-    const token = localStorage.getItem('dbx_token');
+    const token = getStoredToken();
     if (!token) {
-      router.push('/login');
-    } else {
-      setIsAuthenticated(true);
-      // 迁移旧的 localStorage 历史到 IndexedDB
-      migrateFromLocalStorage();
+      // 鉴权跳转用整页跳转，避免依赖 App Router 挂载时机
+      window.location.replace('/login');
+      return;
     }
-  }, [router]);
+
+    setIsAuthenticated(true);
+    // 迁移旧的 localStorage 历史到 IndexedDB
+    migrateFromLocalStorage();
+
+    // 后台校验已保存的 Token，失效时弹窗让用户重新输入
+    verifyToken(token)
+      .then((result) => {
+        if (result === 'invalid') void handleUnauthorized();
+      })
+      .catch(() => {
+        // 网络异常时保留本地 Token，错误交给具体请求提示
+      });
+  }, []);
 
   const handleLogout = () => {
-    localStorage.removeItem('dbx_token');
-    router.push('/login');
+    clearStoredToken();
+    window.location.replace('/login');
   };
 
   const loadConnections = useCallback(() => {
@@ -588,7 +603,7 @@ export default function Home() {
             {connections.length} 个连接
           </span>
         </div>
-        <span className="ml-auto">DBX v0.1.0</span>
+        <span className="ml-auto">DBX v0.2.0</span>
       </footer>
 
       <AddConnectionDialog

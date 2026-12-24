@@ -1,0 +1,19 @@
+# Redis 8.12.2
+# 启动：docker compose -f docker/redis/redis-8.12.2.yml up -d
+
+name: dbx-redis-8
+
+services:
+  redis:
+    image: redis:8.12.2
+    container_name: dbx-redis-8.12.2
+    ports:
+      - "${DBX_REDIS_PORT:-6379}:6379"
+    command: redis-server --appendonly yes
+    volumes:
+      - ./data/8.12.2:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 5s
+      retries: 20

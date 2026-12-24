@@ -42,10 +42,11 @@ export const mysqlDriver: DbDriver = {
         user: params.user,
         password: params.password,
         charset: params.charset || 'utf8mb4',
+        ssl: params.ssl ? { rejectUnauthorized: false } : undefined,
         connectTimeout: 5000,
       })
-      // 会话级查询超时，后续所有语句共用
-      await conn.query(`SET SESSION MAX_EXECUTION_TIME = ${timeout}`)
+      // 会话级查询超时：MySQL 与 MariaDB 语法不同，逐个尝试
+      await applySessionTimeout(conn, timeout)
     } catch (err: unknown) {
       throw new QueryError(formatError(err), Date.now() - start)
     }
@@ -55,7 +56,8 @@ export const mysqlDriver: DbDriver = {
         const qStart = Date.now()
         console.log(`[MySQL] ${target} -> ${sql.slice(0, 100)}${sql.length > 100 ? '...' : ''}`)
         try {
-          const [rows, fields] = await conn.query(sql)
+          // 除服务端会话超时外，再加客户端超时兜底
+          const [rows, fields] = await conn.query({ sql, timeout })
           const duration = Date.now() - qStart
 
           // mysql2 对 SELECT 返回数组，对 INSERT/UPDATE 返回 ResultSetHeader
@@ -117,4 +119,34 @@ export const mysqlDriver: DbDriver = {
 function formatError(err: unknown): string {
   const mysqlErr = err as { message?: string; sqlMessage?: string }
   return mysqlErr.sqlMessage || mysqlErr.message || String(err)
+}
+
+/**
+ * 会话级超时语句，按 MySQL、MariaDB 顺序尝试
+ * MySQL 用 MAX_EXECUTION_TIME（毫秒），MariaDB 用 max_statement_time（秒）
+ */
+export function sessionTimeoutStatements(timeout: number): string[] {
+  return [
+    `SET SESSION MAX_EXECUTION_TIME = ${timeout}`,
+    `SET SESSION max_statement_time = ${(timeout / 1000).toFixed(3)}`,
+  ]
+}
+
+interface SessionQueryable {
+  query(sql: string): Promise<unknown>
+}
+
+/**
+ * 设置会话级查询超时
+ * 两种语法都失败时不阻断连接：旧版本 MySQL 由客户端 query timeout 兜底
+ */
+export async function applySessionTimeout(conn: SessionQueryable, timeout: number): Promise<void> {
+  for (const sql of sessionTimeoutStatements(timeout)) {
+    try {
+      await conn.query(sql)
+      return
+    } catch {
+      // 当前方言不支持，继续尝试下一种
+    }
+  }
 }

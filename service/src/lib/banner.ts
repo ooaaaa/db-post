@@ -4,6 +4,7 @@
  */
 
 import { getLocalIPs } from './network.js'
+import { SERVICE_VERSION } from './version.js'
 
 interface BannerOptions {
   port: number
@@ -11,6 +12,12 @@ interface BannerOptions {
   dbTypes: string[]
   mqTypes: string[]
   tunnelUrl: string | null
+}
+
+/** 只显示 Token 首尾，避免启动日志泄露完整凭据 */
+function maskToken(token: string): string {
+  if (token.length <= 8) return '****'
+  return `${token.slice(0, 2)}****${token.slice(-2)}`
 }
 
 export function printBanner(opts: BannerOptions) {
@@ -21,16 +28,11 @@ export function printBanner(opts: BannerOptions) {
   const w = 60 // 框宽度
 
   lines.push('')
-  lines.push(`  db-post v0.2.0`)
+  lines.push(`  db-post v${SERVICE_VERSION}`)
   lines.push('')
 
-  // Token
-  const isDefaultToken = token === 'dbx'
-  if (isDefaultToken) {
-    lines.push(`  Token: ${token}  ⚠ 默认 Token，生产环境请设置 DBX_TOKEN`)
-  } else {
-    lines.push(`  Token: ${token}`)
-  }
+  // Token 只显示首尾，避免启动日志泄露完整凭据
+  lines.push(`  Token: ${maskToken(token)}  (来自 DBX_TOKEN)`)
 
   lines.push('')
 

@@ -34,6 +34,14 @@ export function toBase64(value: string): string {
   return Buffer.from(value, 'utf-8').toString('base64')
 }
 
+/**
+ * 拼接命名空间与表名
+ * HBase REST 使用 Java TableName 形式 `namespace:table`
+ */
+export function qualifiedTable(namespace: string | undefined, table: string): string {
+  return namespace ? `${namespace}:${table}` : table
+}
+
 /** Base64 转 UTF-8 字符串，非字符串输入返回空串 */
 export function fromBase64(value: unknown): string {
   if (typeof value !== 'string') return ''

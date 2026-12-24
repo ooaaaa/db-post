@@ -8,6 +8,7 @@ import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
 import { parseBody } from '../lib/validate.js'
 import { elasticsearchRequestSchema, type ElasticsearchConnection } from '../schemas/elasticsearch.js'
+import { classifyError } from '../lib/error-class.js'
 
 export const elasticsearchRoutes = new Hono()
 
@@ -98,12 +99,8 @@ elasticsearchRoutes.post('/request', async (c) => {
     const message = err instanceof Error ? err.message : String(err)
     console.log(`[ES] ERR ${duration}ms: ${message}`)
 
-    if (message.includes('fetch failed') || message.includes('ECONNREFUSED') || message.includes('ENOTFOUND')) {
-      return fail(c, { code: 'CONNECTION_ERROR', message, duration })
-    }
-    if (message.includes('timed out') || message.includes('AbortError') || message.includes('timeout')) {
-      return fail(c, { code: 'QUERY_TIMEOUT', message: `请求超时（${reqTimeout}ms）`, duration })
-    }
-    return fail(c, { code: 'INTERNAL_ERROR', message, duration })
+    const code = classifyError(message)
+    const display = code === 'QUERY_TIMEOUT' ? `请求超时（${reqTimeout}ms）` : message
+    return fail(c, { code, message: display, duration })
   }
 })

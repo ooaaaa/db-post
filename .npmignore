@@ -1,0 +1,30 @@
+# 发布兜底：package.json 的 files 已是白名单，这里再排除不该进 tarball 的内容
+# 注意：不要写 dist，否则会把构建产物排除掉
+
+# 源码与开发资产
+service/
+web/
+tests/
+docker/
+docs/
+scripts/
+install.sh
+.kiro/
+tmp/
+node_modules/
+
+# 构建元数据（files 的 glob 已收紧排除 sourcemap，这里仅兜底）
+*.map
+**/*.map
+*.tsbuildinfo
+pnpm-lock.yaml
+
+# 本地配置、日志与审计产物
+.npmrc
+.env
+.env.*
+.db-post.env
+db-post-audit/
+*.log
+.DS_Store
+Thumbs.db

@@ -1,0 +1,25 @@
+# PostgreSQL 19.0
+# 启动：docker compose -f docker/postgres/postgres-19.0.yml up -d
+# 说明：PostgreSQL 18 起 PGDATA 改为 /var/lib/postgresql/<major>/docker，
+#       因此挂载点是 /var/lib/postgresql，而不是旧版的 /var/lib/postgresql/data。
+
+name: dbx-postgres-19
+
+services:
+  postgres:
+    image: postgres:19.0
+    container_name: dbx-postgres-19
+    ports:
+      - "${DBX_PG_PORT:-5432}:5432"
+    environment:
+      POSTGRES_USER: ${DBX_PG_USER:-postgres}
+      POSTGRES_PASSWORD: ${DBX_PG_PASSWORD:-postgres}
+      POSTGRES_DB: ${DBX_PG_DATABASE:-postgres}
+    volumes:
+      - ./data/19.0:/var/lib/postgresql
+      - ./init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d postgres"]
+      interval: 3s
+      timeout: 5s
+      retries: 20

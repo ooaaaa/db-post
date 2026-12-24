@@ -18,6 +18,8 @@ interface OracleConnectionParams {
 
 const dialect: SqlDialect = {
   pingSql: 'SELECT banner AS server_version FROM v$version WHERE ROWNUM = 1',
+  // v$version 需要系统视图权限，普通业务账号回退到无权限要求的探测语句
+  pingFallbackSql: 'SELECT NULL AS server_version FROM DUAL',
   // Oracle 隐式开启事务，无 BEGIN 语句；用空语句占位并由驱动跳过
   beginSql: '',
   commitSql: 'COMMIT',

@@ -13,6 +13,7 @@ export const postgresConnectionSchema = z.object({
   database: nonEmptyString,
   user: nonEmptyString,
   password: z.string(),
+  ssl: z.boolean().optional(),
 })
 
 /** MySQL 连接参数 */
@@ -23,6 +24,7 @@ export const mysqlConnectionSchema = z.object({
   user: nonEmptyString,
   password: z.string(),
   charset: z.string().min(1).optional(),
+  ssl: z.boolean().optional(),
 })
 
 /** SQLite 连接参数：memory 模式不需要 path */
@@ -87,15 +89,17 @@ const sqlFieldSchema = z.union([
   z.array(nonEmptyString).min(1, '至少一条 SQL'),
 ])
 
-/** 按 dbType 构造完整请求体 schema */
+/** 按 dbType 构造完整请求体 schema，未知字段直接报错而不是静默丢弃 */
 export function sqlRequestSchema(dbType: SqlDbType) {
-  return z.object({
-    connection: connectionSchemas[dbType],
-    sql: sqlFieldSchema,
-    timeout: timeoutSchema.optional(),
-    maxRows: maxRowsSchema.optional(),
-    transaction: z.boolean().optional(),
-  })
+  return z
+    .object({
+      connection: connectionSchemas[dbType],
+      sql: sqlFieldSchema,
+      timeout: timeoutSchema.optional(),
+      maxRows: maxRowsSchema.optional(),
+      transaction: z.boolean().optional(),
+    })
+    .strict()
 }
 
 /** 连接测试请求体：POST /api/ping */

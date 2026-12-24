@@ -35,5 +35,17 @@ coverage/
 *.temp
 
 # Docker 数据卷
-docker/postgres/data/
-docker/mysql/data/
+docker/*/data/
+
+# 写操作审计日志（含业务数据）
+db-post-audit/
+
+# 网关连接配置（含 Token）
+.db-post.env
+
+# 工具与临时产物
+.kiro/
+tmp/
+web/tmp/
+web/.playwright-cli/
+docker/tmp-test/

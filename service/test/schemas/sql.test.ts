@@ -32,6 +32,16 @@ describe('postgres 请求校验', () => {
     assert.equal(schema.safeParse({ connection: pgConn, sql: 'SELECT 1' }).success, true)
   })
 
+  it('ssl 可选且保留', () => {
+    const r = schema.safeParse({ connection: { ...pgConn, ssl: true }, sql: 'SELECT 1' })
+    assert.equal(r.success, true)
+    if (r.success) assert.equal((r.data.connection as { ssl?: boolean }).ssl, true)
+  })
+
+  it('ssl 非布尔失败', () => {
+    assert.equal(schema.safeParse({ connection: { ...pgConn, ssl: 'on' }, sql: 'SELECT 1' }).success, false)
+  })
+
   it('缺 sql 失败', () => {
     const r = schema.safeParse({ connection: pgConn })
     assert.equal(r.success, false)
@@ -111,6 +121,16 @@ describe('mysql 请求校验', () => {
 
   it('charset 为空串失败', () => {
     assert.equal(schema.safeParse({ connection: { ...conn, charset: '' }, sql: 'x' }).success, false)
+  })
+
+  it('ssl 可选且保留', () => {
+    const r = schema.safeParse({ connection: { ...conn, ssl: true }, sql: 'x' })
+    assert.equal(r.success, true)
+    if (r.success) assert.equal((r.data.connection as { ssl?: boolean }).ssl, true)
+  })
+
+  it('ssl 非布尔失败', () => {
+    assert.equal(schema.safeParse({ connection: { ...conn, ssl: 'yes' }, sql: 'x' }).success, false)
   })
 })
 

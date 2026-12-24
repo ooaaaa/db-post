@@ -1,0 +1,23 @@
+# Elasticsearch 9.6.0
+# 启动：docker compose -f docker/elastic-search/elastic-search-9.6.0.yml up -d
+# Linux 宿主机需先设置 vm.max_map_count=262144，否则容器会启动失败。
+
+name: dbx-elasticsearch-9
+
+services:
+  elasticsearch:
+    image: elasticsearch:9.6.0
+    container_name: dbx-elasticsearch-9.6.0
+    ports:
+      - "${DBX_ES_PORT:-9200}:9200"
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+    volumes:
+      - ./data/9.6.0:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 40

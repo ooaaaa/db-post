@@ -1,0 +1,24 @@
+# Microsoft SQL Server 2025 CU11
+# 启动：docker compose -f docker/sql-server/sql-server-2025-CU11.yml up -d
+# 说明：SQL Server Linux 镜像只有 amd64；Apple Silicon 依赖 Rosetta 模拟。
+#       Azure SQL Edge 已停止支持，不再使用。
+
+name: dbx-mssql-2025
+
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2025-CU11-ubuntu-24.04
+    container_name: dbx-mssql-2025-CU11
+    platform: linux/amd64
+    ports:
+      - "${DBX_MSSQL_PORT:-1433}:1433"
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "${DBX_MSSQL_SA_PASSWORD:-Dbx@Test123}"
+    volumes:
+      - ./data/2025-CU11:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 3 bash -c '</dev/tcp/127.0.0.1/1433' || exit 1"]
+      interval: 5s
+      timeout: 10s
+      retries: 40

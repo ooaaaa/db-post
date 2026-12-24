@@ -7,7 +7,8 @@ import type { MqDriver } from '../types.js'
 import { MqError } from '../types.js'
 import { RequestCode, ResponseCode } from './request-code.js'
 import { invoke, invokeOk, type Invoker } from './transport.js'
-import { parseJsonBody } from './remoting.js'
+import { normalizeExtFields, parseJsonBody, type RemotingRequest } from './remoting.js'
+import { aclCredentialsOf, signExtFields, type AclCredentials } from './acl.js'
 import { decodeMessages, stringifyProperties, parseCommitLogOffsetFromMsgId, type RocketMessage } from './message-codec.js'
 import {
   collectMasterAddrs,
@@ -38,6 +39,7 @@ const MAX_PULL_COUNT = 100
 /** 执行上下文，封装寻址与请求发送 */
 class RocketMQContext {
   private readonly namesrvAddrs: string[]
+  private readonly acl: AclCredentials | null
 
   constructor(
     conn: RocketMQConnectionParams,
@@ -49,6 +51,16 @@ class RocketMQContext {
       .map((s) => s.trim())
       .filter((s) => s.length > 0)
     if (this.namesrvAddrs.length === 0) throw new Error('namesrvAddr 不得为空')
+    this.acl = aclCredentialsOf(conn.accessKey, conn.secretKey)
+  }
+
+  /** ACL 开启时补 AccessKey 与 Signature */
+  private sign(request: Omit<RemotingRequest, 'opaque'>): Omit<RemotingRequest, 'opaque'> {
+    if (!this.acl) return request
+    return {
+      ...request,
+      extFields: signExtFields(normalizeExtFields(request.extFields), request.body, this.acl),
+    }
   }
 
   /** 向任一可用 NameServer 发请求，全部失败时抛出最后一个错误 */
@@ -60,7 +72,7 @@ class RocketMQContext {
     let lastError: Error | null = null
     for (const addr of this.namesrvAddrs) {
       try {
-        return await invokeOk(this.invoker, addr, { code, extFields, body }, this.timeout)
+        return await invokeOk(this.invoker, addr, this.sign({ code, extFields, body }), this.timeout)
       } catch (err) {
         lastError = err instanceof Error ? err : new Error(String(err))
       }
@@ -75,7 +87,7 @@ class RocketMQContext {
     extFields?: Record<string, string | number | boolean | undefined>,
     body?: Buffer | null,
   ) {
-    return invokeOk(this.invoker, addr, { code, extFields, body }, this.timeout)
+    return invokeOk(this.invoker, addr, this.sign({ code, extFields, body }), this.timeout)
   }
 
   /** 向 Broker 发请求但允许特定响应码，用于 PULL/QUERY 的"未找到"语义 */
@@ -86,7 +98,7 @@ class RocketMQContext {
     extFields?: Record<string, string | number | boolean | undefined>,
     body?: Buffer | null,
   ) {
-    const command = await this.invoker(addr, { code, extFields, body }, this.timeout)
+    const command = await this.invoker(addr, this.sign({ code, extFields, body }), this.timeout)
     if (command.header.code === ResponseCode.SUCCESS || allowedCodes.includes(command.header.code)) {
       return command
     }

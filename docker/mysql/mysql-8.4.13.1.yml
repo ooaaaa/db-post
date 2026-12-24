@@ -1,0 +1,25 @@
+# MySQL 8.4.13.1（LTS）
+# 启动：docker compose -f docker/mysql/mysql-8.4.13.1.yml up -d
+# 说明：按需求固定 8.x 线；9.7 也是 LTS，如需升级另建 9.7.4.1.yml。
+
+name: dbx-mysql-84
+
+services:
+  mysql:
+    image: mysql:8.4.13.1
+    container_name: dbx-mysql-8.4.13.1
+    ports:
+      - "${DBX_MYSQL_PORT:-3306}:3306"
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DBX_MYSQL_ROOT_PASSWORD:-root}
+      MYSQL_DATABASE: ${DBX_MYSQL_DATABASE:-demo}
+      MYSQL_USER: ${DBX_MYSQL_USER:-dev}
+      MYSQL_PASSWORD: ${DBX_MYSQL_PASSWORD:-dev}
+    volumes:
+      - ./data/8.4.13.1:/var/lib/mysql
+      - ./init:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -proot"]
+      interval: 3s
+      timeout: 5s
+      retries: 30

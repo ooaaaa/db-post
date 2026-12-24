@@ -1,31 +1,40 @@
 'use client'
 
 import { useState } from 'react'
-import { useRouter } from 'next/navigation'
 import { Button } from '@/components/ui/button'
 import { PasswordInput } from '@/components/ui/password-input'
 import { Database, ArrowRight, Loader2 } from 'lucide-react'
-
-const CORRECT_PASSWORD = 'dbx'
+import { setStoredToken, verifyToken } from '@/lib/api/auth-session'
 
 export default function LoginPage() {
-  const router = useRouter()
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    const token = password.trim()
+    if (!token) {
+      setError('请输入访问 Token')
+      return
+    }
+
     setError('')
     setLoading(true)
 
-    if (password === CORRECT_PASSWORD) {
-      localStorage.setItem('dbx_token', password)
-      router.push('/')
-    } else {
-      setError('密码错误')
-      setLoading(false)
+    try {
+      const result = await verifyToken(token)
+      if (result === 'valid') {
+        setStoredToken(token)
+        // 整页跳转，确保首页以新 Token 重新初始化
+        window.location.replace('/')
+        return
+      }
+      setError(result === 'rate_limited' ? '尝试次数过多，请 1 小时后再试' : 'Token 错误，请重新输入')
+    } catch {
+      setError('无法连接网关服务，请检查网络或服务地址')
     }
+    setLoading(false)
   }
 
   return (
@@ -64,10 +73,10 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="space-y-4">
             <div>
               <label className="text-xs font-medium text-muted-foreground mb-1.5 block">
-                访问密码
+                访问 Token
               </label>
               <PasswordInput
-                placeholder="请输入密码"
+                placeholder="请输入访问 Token"
                 value={password}
                 onChange={(e) => { setPassword(e.target.value); setError('') }}
                 className="h-9 text-sm bg-background"
@@ -96,7 +105,7 @@ export default function LoginPage() {
         </div>
 
         <p className="text-center text-[11px] text-muted-foreground/60 mt-6">
-          DBX v0.1.0
+          DBX v0.2.0
         </p>
       </div>
     </div>

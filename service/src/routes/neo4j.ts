@@ -8,6 +8,7 @@ import { ok, fail } from '../lib/response.js'
 import { parseBody } from '../lib/validate.js'
 import { neo4jRequestSchema } from '../schemas/neo4j.js'
 import { serializeNeo4jValue } from '../lib/neo4j-serialize.js'
+import { classifyError } from '../lib/error-class.js'
 
 export const neo4jRoutes = new Hono()
 
@@ -78,10 +79,7 @@ neo4jRoutes.post('/cypher', async (c) => {
     const message = err instanceof Error ? err.message : String(err)
     console.log(`[Neo4j] ERR ${duration}ms: ${message}`)
 
-    if (message.includes('Failed to connect') || message.includes('Connection refused') || message.includes('ECONNREFUSED')) {
-      return fail(c, { code: 'CONNECTION_ERROR', message, duration })
-    }
-    return fail(c, { code: 'QUERY_ERROR', message, duration })
+    return fail(c, { code: classifyError(message), message, duration })
   } finally {
     await driver?.close().catch(() => {})
   }

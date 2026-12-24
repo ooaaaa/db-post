@@ -7,6 +7,7 @@ import { Hono } from 'hono'
 import { ok, fail } from '../lib/response.js'
 import { parseBody } from '../lib/validate.js'
 import { milvusRequestSchema, type MilvusRequest } from '../schemas/milvus.js'
+import { classifyError } from '../lib/error-class.js'
 
 export const milvusRoutes = new Hono()
 
@@ -48,13 +49,9 @@ milvusRoutes.post('/action', async (c) => {
     const message = err instanceof Error ? err.message : String(err)
     console.log(`[Milvus] ERR ${duration}ms: ${message}`)
 
-    if (message.includes('ECONNREFUSED') || message.includes('UNAVAILABLE') || message.includes('connect')) {
-      return fail(c, { code: 'CONNECTION_ERROR', message, duration })
-    }
-    if (message.includes('timed out') || message.includes('DEADLINE_EXCEEDED')) {
-      return fail(c, { code: 'QUERY_TIMEOUT', message: `操作超时（${reqTimeout}ms）`, duration })
-    }
-    return fail(c, { code: 'QUERY_ERROR', message, duration })
+    const code = classifyError(message)
+    const display = code === 'QUERY_TIMEOUT' ? `操作超时（${reqTimeout}ms）` : message
+    return fail(c, { code, message: display, duration })
   } finally {
     await client?.closeConnection().catch(() => {})
   }
