@@ -995,7 +995,8 @@ read_tunnel_url() {
 print_access_info() {
   local service_port="$1" tunnel intranet
   tunnel=$(read_tunnel_url)
-  intranet=$(sed -n 's#^ *\(http://[0-9][0-9.]*:[0-9][0-9]*/api\).*#\1#p' "$SERVICE_LOG" 2>/dev/null | head -n 1)
+  # 服务端 banner 带边框，不能用行首锚点
+  intranet=$(sed -n 's#.*\(http://[0-9][0-9.]*:[0-9][0-9]*/api\).*#\1#p' "$SERVICE_LOG" 2>/dev/null | head -n 1)
   [ -n "$intranet" ] || intranet="http://<本机内网IP>:${service_port}/api"
 
   printf '\n'

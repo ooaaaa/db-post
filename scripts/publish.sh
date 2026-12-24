@@ -7,9 +7,12 @@
 #   - package.json 的 publishConfig.registry 作为兜底
 #
 # 用法:
-#   bash scripts/publish.sh            发布当前版本
+#   bash scripts/publish.sh            发布当前版本；版本已被占用时交互选择新版本并写回
 #   bash scripts/publish.sh --check    只做前置检查，不发布
 #   bash scripts/publish.sh --dry-run  预演打 tarball，不上传
+#
+# 版本被占用时会列出 patch / minor / major 候选，选定后同步写入
+# package.json 与 service/src/lib/version.ts。
 #
 # 可选环境变量:
 #   DBX_PUBLISH_REGISTRY  发布目标 registry，默认 https://registry.npmjs.org
@@ -28,7 +31,7 @@ case "${1:-}" in
   --check)   MODE="check" ;;
   --dry-run) MODE="dry-run" ;;
   -h|--help)
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    awk 'NR > 1 && /^#/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
     exit 0
     ;;
   *) echo "未知参数: $1（可用: --check / --dry-run / --help）" >&2; exit 1 ;;
@@ -69,8 +72,21 @@ whoami_at_registry() { npm whoami --registry="$REGISTRY" 2>/dev/null || true; }
 # ============================================================
 
 step "检查 registry: $REGISTRY"
-if ! curl -fsS -m 15 "$REGISTRY/-/ping" >/dev/null 2>&1; then
-  fail "无法访问 ${REGISTRY}，请确认网络或代理后重试"
+registry_reachable() {
+  local attempt
+  for attempt in 1 2 3; do
+    if curl -fsS -m 20 "$REGISTRY/-/ping" >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+if ! registry_reachable; then
+  warn "无法访问 ${REGISTRY}（已重试 3 次）"
+  info "如需代理，可先在终端启动 Clash 后带代理重试："
+  info "HTTPS_PROXY=http://127.0.0.1:7890 bash scripts/publish.sh"
+  fail "registry 不可达，已中止发布"
 fi
 ok "registry 可达"
 
@@ -113,14 +129,122 @@ fi
 ok "已登录: $NPM_USER"
 
 # ============================================================
-# 3. 发布前检查
+# 3. 发布前检查（版本被占用时交互选择新版本并写回）
 # ============================================================
 
+version_exists() {
+  npm_at view "${PKG_NAME}@$1" version >/dev/null 2>&1
+}
+
+is_semver() {
+  printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
+}
+
+# 同步写入 package.json 与 service/src/lib/version.ts，只替换字面量，不重排格式
+write_version() {
+  node -e '
+    const fs = require("fs");
+    const next = process.argv[1];
+    const patch = (file, re) => {
+      if (!fs.existsSync(file)) return false;
+      const src = fs.readFileSync(file, "utf8");
+      const out = src.replace(re, (_, a, b) => a + next + b);
+      if (out === src) return false;
+      fs.writeFileSync(file, out);
+      return true;
+    };
+    const q = String.fromCharCode(39);
+    const okPkg = patch("package.json", /("version"\s*:\s*")[^"]*(")/);
+    patch("service/src/lib/version.ts", new RegExp("(SERVICE_VERSION = " + q + ")[^" + q + "]*(" + q + ")"));
+    if (!okPkg) process.exit(1);
+  ' "$1"
+}
+
 step "检查版本: ${PKG_NAME}@${VERSION}"
-if npm_at view "${PKG_NAME}@${VERSION}" version >/dev/null 2>&1; then
-  fail "npm 上已存在 ${PKG_NAME}@${VERSION}，请先在 package.json 中提升版本号"
+if version_exists "$VERSION"; then
+  warn "npm 上已存在 ${PKG_NAME}@${VERSION}"
+
+  if [ "$MODE" = "check" ]; then
+    fail "版本已被占用（--check 模式不修改版本号）"
+  fi
+  if [ ! -t 0 ]; then
+    fail "当前不是交互终端，无法选择新版本；请手动修改 package.json 与 service/src/lib/version.ts 后重试"
+  fi
+
+  # 以 npm 上的 latest 与本地版本中较大者为基准，避免与已发布版本冲突
+  LATEST="$(npm_at view "$PKG_NAME" version 2>/dev/null || printf '%s' "$VERSION")"
+  [ -n "$LATEST" ] || LATEST="$VERSION"
+  BASE="$(node -e '
+    const cur = process.argv[1];
+    const latest = process.argv[2] || cur;
+    const parse = (v) => v.split("-")[0].split(".").map(Number);
+    const cmp = (a, b) => {
+      const pa = parse(a), pb = parse(b);
+      for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] - pb[i];
+      return 0;
+    };
+    console.log(cmp(cur, latest) >= 0 ? cur : latest);
+  ' "$VERSION" "$LATEST")" || fail "无法解析版本号: $LATEST"
+  info "npm 上最新版本: $LATEST"
+
+  CANDIDATES="$(node -e '
+    const m = process.argv[1].match(/^(\d+)\.(\d+)\.(\d+)/);
+    if (!m) process.exit(1);
+    const maj = Number(m[1]), min = Number(m[2]), pat = Number(m[3]);
+    console.log([`${maj}.${min}.${pat + 1}`, `${maj}.${min + 1}.0`, `${maj + 1}.0.0`].join(" "));
+  ' "$BASE")" || fail "无法计算候选版本号: $BASE"
+
+  # shellcheck disable=SC2206
+  VERSION_OPTIONS=($CANDIDATES)
+  printf "\n请选择要发布的版本：\n"
+  IDX=1
+  for cand in "${VERSION_OPTIONS[@]}"; do
+    if version_exists "$cand"; then
+      printf "  %d) %s（已被占用）\n" "$IDX" "$cand"
+    else
+      printf "  %d) %s\n" "$IDX" "$cand"
+    fi
+    IDX=$((IDX + 1))
+  done
+  MANUAL_IDX=$IDX
+  printf "  %d) 手动输入版本号\n" "$MANUAL_IDX"
+
+  while :; do
+    printf "请输入序号 [1-%d]: " "$MANUAL_IDX"
+    read -r CHOICE || fail "读取输入失败"
+    case "$CHOICE" in
+      ''|*[!0-9]*)
+        warn "请输入数字序号"
+        continue
+        ;;
+    esac
+    if [ "$CHOICE" -ge 1 ] && [ "$CHOICE" -lt "$MANUAL_IDX" ]; then
+      NEW_VERSION="${VERSION_OPTIONS[$((CHOICE - 1))]}"
+    elif [ "$CHOICE" -eq "$MANUAL_IDX" ]; then
+      printf "请输入版本号（如 1.0.0）: "
+      read -r NEW_VERSION || fail "读取输入失败"
+    else
+      warn "序号超出范围"
+      continue
+    fi
+
+    if ! is_semver "$NEW_VERSION"; then
+      warn "版本号格式不合法: $NEW_VERSION"
+      continue
+    fi
+    if version_exists "$NEW_VERSION"; then
+      warn "$NEW_VERSION 已存在于 npm，请换一个"
+      continue
+    fi
+    break
+  done
+
+  write_version "$NEW_VERSION" || fail "写入版本号失败，请检查 package.json 权限"
+  VERSION="$NEW_VERSION"
+  ok "版本已更新为 ${VERSION}（package.json 与 service/src/lib/version.ts）"
+else
+  ok "版本未被占用"
 fi
-ok "版本未被占用"
 
 if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
   warn "工作区存在未提交改动，发布产物可能包含未入库的代码"

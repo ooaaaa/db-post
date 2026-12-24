@@ -79,7 +79,7 @@ curl -fsS http://localhost:3901/api/health
 | `DBX_DEBUG` | 是否输出命令执行跟踪 | `0` |
 | `DBX_TRUST_PROXY` | 设为 `1` 时始终信任反代透传的来源 IP 头；隧道模式下仅在直连对端为回环地址时信任 | `0`（关闭） |
 
-启动后会检测 cloudflared 并尝试建立临时隧道，获取一个 `*.trycloudflare.com` 公网域名。启动信息会展示本机、内网和公网访问地址。`DBX_TOKEN` 必须显式设置，未设置时服务拒绝启动并提示生成命令：`DBX_TOKEN=$(openssl rand -hex 16) db-post`。
+启动后会检测 cloudflared 并尝试建立临时隧道，获取一个 `*.trycloudflare.com` 公网域名。启动信息会展示本机、内网和公网访问地址。若服务器或容器网络访问不了 Cloudflare（如受限的内网环境），穿透会失败，脚本仍会完成安装并输出本机与内网地址。`DBX_TOKEN` 必须显式设置，未设置时服务拒绝启动并提示生成命令：`DBX_TOKEN=$(openssl rand -hex 16) db-post`。
 
 ### Agent
 
