@@ -1,9 +1,0 @@
-services:
-  mongodb:
-    image: mongo:7
-    container_name: dbx-mongodb
-    restart: unless-stopped
-    ports:
-      - "27017:27017"
-    volumes:
-      - ./data:/data/db
