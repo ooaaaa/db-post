@@ -57,9 +57,11 @@ step() { printf "\n${CYAN}==> %s${RESET}\n" "$1"; }
 
 command -v node >/dev/null 2>&1 || fail "未找到 node，无法读取 package.json"
 command -v npm  >/dev/null 2>&1 || fail "未找到 npm"
+command -v curl >/dev/null 2>&1 || fail "未找到 curl，无法检测 registry 连通性"
 
 PKG_NAME="$(node -p "require('./package.json').name")"
 VERSION="$(node -p "require('./package.json').version")"
+VERSION_WRITTEN=0
 LOGIN_URL="$REGISTRY"
 
 # 所有 npm 调用都显式带 --registry，避免继承 npm run 注入的镜像配置
@@ -120,7 +122,9 @@ if [ -z "$NPM_USER" ]; then
     while [ "$(date +%s)" -lt "$DEADLINE" ]; do
       sleep 3
       NPM_USER="$(whoami_at_registry)"
-      [ -n "$NPM_USER" ] && break
+      if [ -n "$NPM_USER" ]; then
+        break
+      fi
     done
     [ -n "$NPM_USER" ] || fail "等待登录超时，请登录后重新执行"
   fi
@@ -156,6 +160,10 @@ write_version() {
   ' "$1"
 }
 
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+  warn "工作区存在未提交改动，发布产物可能包含未入库的代码"
+fi
+
 step "检查版本: ${PKG_NAME}@${VERSION}"
 if version_exists "$VERSION"; then
   warn "npm 上已存在 ${PKG_NAME}@${VERSION}"
@@ -181,7 +189,6 @@ if version_exists "$VERSION"; then
     };
     console.log(cmp(cur, latest) >= 0 ? cur : latest);
   ' "$VERSION" "$LATEST")" || fail "无法解析版本号: $LATEST"
-  info "npm 上最新版本: $LATEST"
 
   CANDIDATES="$(node -e '
     const m = process.argv[1].match(/^(\d+)\.(\d+)\.(\d+)/);
@@ -194,6 +201,7 @@ if version_exists "$VERSION"; then
   VERSION_OPTIONS=($CANDIDATES)
   LABELS=("小版本 +1（patch）" "中版本 +1（minor）" "大版本 +1（major）")
   MAX_IDX=${#VERSION_OPTIONS[@]}
+  [ "$MAX_IDX" -eq 3 ] || fail "候选版本生成异常: ${CANDIDATES}"
 
   printf "\n当前 npm 上最新版本: %s\n请选择要发布的版本：\n" "$LATEST"
   IDX=1
@@ -225,13 +233,10 @@ if version_exists "$VERSION"; then
 
   write_version "$NEW_VERSION" || fail "写入版本号失败，请检查 package.json 权限"
   VERSION="$NEW_VERSION"
+  VERSION_WRITTEN=1
   ok "版本已更新为 ${VERSION}（package.json 与 service/src/lib/version.ts）"
 else
   ok "版本未被占用"
-fi
-
-if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-  warn "工作区存在未提交改动，发布产物可能包含未入库的代码"
 fi
 
 if [ "$MODE" = "check" ]; then
@@ -245,12 +250,27 @@ fi
 
 step "发布 ${PKG_NAME}@${VERSION}"
 if [ "$MODE" = "dry-run" ]; then
-  npm publish --registry="$REGISTRY" --dry-run || fail "dry-run 失败"
+  if [ "$VERSION_WRITTEN" = "1" ]; then
+    info "版本号已写入 ${VERSION}（dry-run 同样会改写文件）"
+  fi
+  if ! npm publish --registry="$REGISTRY" --dry-run; then
+    if [ "$VERSION_WRITTEN" = "1" ]; then
+      warn "版本号已改写为 ${VERSION}"
+      info "如需回滚: git checkout -- package.json service/src/lib/version.ts"
+    fi
+    fail "dry-run 失败"
+  fi
   ok "dry-run 完成，未实际上传"
   exit 0
 fi
 
-npm publish --registry="$REGISTRY" || fail "发布失败（若账号开启 2FA，需要在交互终端输入 OTP）"
+if ! npm publish --registry="$REGISTRY"; then
+  if [ "$VERSION_WRITTEN" = "1" ]; then
+    warn "版本号已改写为 ${VERSION}，但本次发布未成功"
+    info "如需回滚: git checkout -- package.json service/src/lib/version.ts"
+  fi
+  fail "发布失败（若账号开启 2FA，需要在交互终端输入 OTP）"
+fi
 
 # ============================================================
 # 5. 验证
@@ -262,6 +282,7 @@ for _ in 1 2 3 4 5; do
     ok "已发布: ${PKG_NAME}@${VERSION}"
     info "包地址: https://www.npmjs.com/package/${PKG_NAME}/v/${VERSION}"
     info "服务器安装: npm install -g ${PKG_NAME}@${VERSION}"
+    info "国内镜像同步有延迟，install.sh 安装到新版本可能需要等几分钟"
     exit 0
   fi
   sleep 3
