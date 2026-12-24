@@ -32,6 +32,7 @@ curl -fsSL https://raw.githubusercontent.com/ooaaaa/db-post/main/install.sh | sh
 -----------------------------------------
   服务日志  : ~/.dbx/db-post.log
   停止服务  : kill $(cat ~/.dbx/db-post.pid)
+  卸载服务  : sh install.sh uninstall
   环境变量  : source ~/.dbx/env.sh
 =========================================
 ```
@@ -59,6 +60,14 @@ DBX_TOKEN='your-strong-token' db-post
 # 关闭临时公网穿透
 DBX_TUNNEL=0 DBX_TOKEN='your-strong-token' db-post
 ```
+
+卸载（在 `install.sh` 所在目录执行）：
+
+```bash
+sh install.sh uninstall
+```
+
+脚本会停止 db-post 与 cloudflared 隧道进程、卸载全局 npm 包 `db-post`、删除 `~/.dbx`（含 Token、日志与自建数据）。删除前会请求确认，非交互环境需加 `DBX_YES=1`；自定义安装目录用 `DBX_HOME=/opt/dbx sh install.sh uninstall`。脚本不改动 shell 配置，如果曾自行添加 `source ~/.dbx/env.sh`，需要手动删除。
 
 验证服务：
 

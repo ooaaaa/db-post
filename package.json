@@ -1,10 +1,10 @@
 {
   "name": "db-post",
-  "version": "0.2.0",
+  "version": "1.0.0",
   "description": "网络隔离环境的数据库代理网关，将数据库协议转换为 HTTP API",
   "type": "module",
   "bin": {
-    "db-post": "./dist/index.js"
+    "db-post": "dist/index.js"
   },
   "files": [
     "dist/**/*.js",

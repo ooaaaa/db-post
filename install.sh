@@ -5,6 +5,7 @@
 #   curl -fsSL https://raw.githubusercontent.com/ooaaaa/db-post/main/install.sh | sh
 #   DBX_AUTOSTART=0 sh install.sh   # 只安装，不自动启动
 #   DBX_DEBUG=1 sh install.sh       # 输出每条命令的执行过程，便于排查
+#   sh install.sh uninstall         # 停止相关进程并删除安装文件
 #
 # 支持: Linux (x64/arm64, glibc/musl), macOS (x64/arm64)
 # 流程: 系统检测 -> 安装下载工具 -> 选择系统包镜像 -> 安装基础工具 -> 选择应用镜像
@@ -24,6 +25,10 @@ DBX_PACKAGE="${DBX_PACKAGE:-db-post}"
 # 安装来源，可用于测试或私有 Registry：
 #   DBX_INSTALL_SPEC=/path/to/db-post.tgz sh install.sh
 DBX_INSTALL_SPEC="${DBX_INSTALL_SPEC:-${DBX_PACKAGE}@latest}"
+
+# npm 下载并发连接数。npm 默认 15，对上百个包的安装偏保守；
+# 国内镜像通常可承受更高并发，网络较差时可调小
+NPM_MAXSOCKETS="${NPM_MAXSOCKETS:-64}"
 
 # PORT / DBX_AUTOSTART / DBX_DEBUG / DBX_TOKEN 均支持外部传入
 PORT_ENV_SET="${PORT:-}"
@@ -68,7 +73,11 @@ step() {
 # ============================================================
 
 prepare_log() {
-  if mkdir -p "${DBX_HOME}/tmp" 2>/dev/null; then
+  # 卸载会删除 ${DBX_HOME}，日志改放 /tmp，避免汇总时指向已删除的目录
+  if [ "$ACTION" = "uninstall" ]; then
+    LOG_FILE="/tmp/db-post-uninstall.$$.log"
+    STATUS_FILE="/tmp/db-post-uninstall.$$.status"
+  elif mkdir -p "${DBX_HOME}/tmp" 2>/dev/null; then
     LOG_FILE="${DBX_HOME}/install.log"
     STATUS_FILE="${DBX_HOME}/tmp/install.status"
   else
@@ -89,7 +98,11 @@ on_exit() {
     printf "  失败阶段: %s\n" "$STEP"
     printf "  退出码:   %s\n" "$exit_code"
     printf "  完整日志: %s\n" "$LOG_FILE"
-    printf "  调试方式: DBX_DEBUG=1 sh install.sh 重新执行\n"
+    if [ "$ACTION" = "uninstall" ]; then
+      printf "  调试方式: DBX_DEBUG=1 sh install.sh uninstall\n"
+    else
+      printf "  调试方式: DBX_DEBUG=1 sh install.sh 重新执行\n"
+    fi
     if [ -f "$LOG_FILE" ]; then
       printf "  ---------- 日志末尾 40 行 ----------\n"
       tail -n 40 "$LOG_FILE" 2>/dev/null || true
@@ -632,18 +645,34 @@ resolve_cf_deb_url() {
 probe_mirrors() {
   step "探测应用下载镜像"
 
-  select_mirror "Node.js" \
-    "npmmirror|https://npmmirror.com/mirrors/node|https://npmmirror.com/mirrors/node/v${NODE_VERSION}/SHASUMS256.txt" \
-    "华为云|https://repo.huaweicloud.com/nodejs|https://repo.huaweicloud.com/nodejs/v${NODE_VERSION}/SHASUMS256.txt" \
-    "腾讯云|https://mirrors.cloud.tencent.com/nodejs-release|https://mirrors.cloud.tencent.com/nodejs-release/v${NODE_VERSION}/SHASUMS256.txt" \
-    "官方|https://nodejs.org/dist|https://nodejs.org/dist/v${NODE_VERSION}/SHASUMS256.txt" \
-    || true
-  # 探测全部失败时回落到官方源：探测用的 curl 与实际下载工具的 TLS 栈可能不同
-  NODE_MIRROR="${SELECTED_MIRROR:-https://nodejs.org/dist}"
+  local node_file="node-v${NODE_VERSION}-linux-${ARCH}.tar.gz"
+  [ "$OS" = "darwin" ] && node_file="node-v${NODE_VERSION}-darwin-${ARCH}.tar.gz"
 
+  if [ "$LIBC" = "musl" ] && [ "$PKG_MGR" = "apk" ]; then
+    info "Alpine 使用 apk 安装 Node.js，跳过 Node.js 镜像测速"
+    NODE_MIRROR="https://npmmirror.com/mirrors/node"
+  else
+    # Node.js 包体积大，按实际下载速度选源，避免延迟低但吞吐慢的镜像
+    PROBE_FN=probe_speed_score
+    select_mirror "Node.js" \
+      "华为云|https://repo.huaweicloud.com/nodejs|https://repo.huaweicloud.com/nodejs/v${NODE_VERSION}/${node_file}" \
+      "腾讯云|https://mirrors.cloud.tencent.com/nodejs-release|https://mirrors.cloud.tencent.com/nodejs-release/v${NODE_VERSION}/${node_file}" \
+      "NJU|https://mirrors.nju.edu.cn/nodejs-release|https://mirrors.nju.edu.cn/nodejs-release/v${NODE_VERSION}/${node_file}" \
+      "npmmirror|https://npmmirror.com/mirrors/node|https://npmmirror.com/mirrors/node/v${NODE_VERSION}/${node_file}" \
+      "TUNA|https://mirrors.tuna.tsinghua.edu.cn/nodejs-release|https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/v${NODE_VERSION}/${node_file}" \
+      "BFSU|https://mirrors.bfsu.edu.cn/nodejs-release|https://mirrors.bfsu.edu.cn/nodejs-release/v${NODE_VERSION}/${node_file}" \
+      "官方|https://nodejs.org/dist|https://nodejs.org/dist/v${NODE_VERSION}/${node_file}" \
+      || true
+    PROBE_FN=probe_url
+    # 探测全部失败时回落到官方源：探测用的 curl 与实际下载工具的 TLS 栈可能不同
+    NODE_MIRROR="${SELECTED_MIRROR:-https://nodejs.org/dist}"
+  fi
+
+  # npm 安装是大量小请求，用元数据延迟选源比单包吞吐更贴近实际
   select_mirror "npm" \
     "npmmirror|https://registry.npmmirror.com|https://registry.npmmirror.com/hono/latest" \
     "腾讯云|https://mirrors.cloud.tencent.com/npm|https://mirrors.cloud.tencent.com/npm/hono/latest" \
+    "华为云|https://repo.huaweicloud.com/repository/npm|https://repo.huaweicloud.com/repository/npm/hono/latest" \
     "官方|https://registry.npmjs.org|https://registry.npmjs.org/hono/latest" \
     || true
   # npm 使用 Node.js 的 TLS 栈，探测失败不代表 npm 不可用
@@ -783,20 +812,20 @@ install_nodejs() {
 
 setup_npm_mirror() {
   step "配置 npm 镜像"
-  info "npm 安装使用镜像: ${NPM_MIRROR}"
+  info "npm 安装使用镜像: ${NPM_MIRROR} (并发连接 ${NPM_MAXSOCKETS})"
 }
 
 install_dbx() {
   step "安装 db-post"
   info "安装 ${DBX_INSTALL_SPEC}..."
 
-  # 仅本次安装使用测速选出的 Registry，不修改用户 npm 配置。
-  if ! npm install -g "${DBX_INSTALL_SPEC}" \
-    --registry="$NPM_MIRROR" --no-fund --no-audit --loglevel=warn; then
+  # 仅本次安装使用测速选出的 Registry 与并发数，不修改用户 npm 配置。
+  # npm 默认 maxsockets=15，安装上百个包时明显拖慢，这里提高并发。
+  local npm_flags="--registry=$NPM_MIRROR --maxsockets=$NPM_MAXSOCKETS --no-fund --no-audit --loglevel=warn"
+  if ! npm install -g "${DBX_INSTALL_SPEC}" $npm_flags; then
     warn "全局安装失败，尝试安装到 ${DBX_HOME}/lib..."
     mkdir -p "${DBX_HOME}/lib"
-    npm install --prefix "${DBX_HOME}/lib" "${DBX_INSTALL_SPEC}" \
-      --registry="$NPM_MIRROR" --no-fund --no-audit --loglevel=warn ||
+    npm install --prefix "${DBX_HOME}/lib" "${DBX_INSTALL_SPEC}" $npm_flags ||
       fail "db-post 安装失败（来源: $DBX_INSTALL_SPEC，Registry: $NPM_MIRROR）"
 
     # 创建启动脚本
@@ -1017,6 +1046,7 @@ print_access_info() {
   printf "  服务日志  : %s\n" "$SERVICE_LOG"
   printf "  安装日志  : %s\n" "$LOG_FILE"
   printf "  停止服务  : kill \$(cat %s)\n" "$PID_FILE"
+  printf "  卸载服务  : sh install.sh uninstall\n"
   printf "  Token 文件: %s (600)\n" "$TOKEN_FILE"
   printf "  环境变量  : source %s/env.sh\n" "$DBX_HOME"
   printf "${GREEN}=========================================${RESET}\n"
@@ -1171,6 +1201,228 @@ print_manual_start() {
   echo "  # 关闭临时穿透"
   echo "  DBX_TUNNEL=0 DBX_TOKEN='your-token' db-post"
   echo ""
+  echo "  # 卸载（停止进程并删除安装文件）"
+  echo "  sh install.sh uninstall"
+  echo ""
+}
+
+# ============================================================
+# 卸载
+# ============================================================
+
+# 拒绝删除明显危险的路径，避免 DBX_HOME 误设后清盘
+assert_safe_remove_path() {
+  local p="$1" depth
+  case "$p" in
+    ""|"/"|"."|"..") fail "拒绝删除危险路径: '${p}'" ;;
+    "$HOME"|"$HOME/"|"/tmp"|"/tmp/"|"/usr"|"/usr/"|"/var"|"/var/"|"/etc"|"/etc/")
+      fail "拒绝删除危险路径: ${p}" ;;
+  esac
+  case "$p" in
+    *..*) fail "拒绝删除含 .. 的路径: ${p}" ;;
+    /*)   ;;
+    *)    fail "DBX_HOME 必须是绝对路径: ${p}" ;;
+  esac
+  depth=$(printf '%s' "$p" | tr -cd '/' | wc -c | tr -d ' ')
+  [ "$depth" -ge 2 ] || fail "DBX_HOME 层级过浅，拒绝删除: ${p}"
+}
+
+# 不同平台的 ps 参数支持不同，选一种能列出 pid + 完整命令行的
+detect_proc_list() {
+  PROC_LIST_CMD=""
+  if ps -A -o pid= -o command= >/dev/null 2>&1; then
+    PROC_LIST_CMD="ps -A -o pid= -o command="
+  elif ps -A -o pid= -o args= >/dev/null 2>&1; then
+    PROC_LIST_CMD="ps -A -o pid= -o args="
+  elif ps -eo pid=,command= >/dev/null 2>&1; then
+    PROC_LIST_CMD="ps -eo pid=,command="
+  fi
+}
+
+# 按命令行子串查找 PID，排除自身、父进程以及只是字符串相似的命令
+find_pids_by_pattern() {
+  local pattern="$1" pid cmd
+  [ -n "$PROC_LIST_CMD" ] || return 0
+  $PROC_LIST_CMD 2>/dev/null | while read -r pid cmd; do
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    if [ "$pid" = "$$" ] || [ "$pid" = "$PPID" ]; then
+      continue
+    fi
+    case "$cmd" in
+      *"$pattern"*) ;;
+      *) continue ;;
+    esac
+    case "$cmd" in
+      *grep*|*curl*|*uninstall*|*"ps -"*) continue ;;
+    esac
+    printf '%s\n' "$pid"
+  done
+}
+
+stop_pid() {
+  local pid="$1" label="$2" i=0
+  [ -n "$pid" ] || return 0
+  kill -0 "$pid" 2>/dev/null || return 0
+  info "停止 ${label} (PID ${pid})..."
+  kill -TERM "$pid" 2>/dev/null || true
+  while [ "$i" -lt 10 ]; do
+    sleep 1
+    if kill -0 "$pid" 2>/dev/null; then
+      i=$((i + 1))
+    else
+      return 0
+    fi
+  done
+  warn "${label} (PID ${pid}) 未响应 SIGTERM，强制结束"
+  kill -KILL "$pid" 2>/dev/null || true
+}
+
+uninstall_stop_processes() {
+  step "停止相关进程"
+
+  local port="" pid pids stopped=0
+  if [ -f "$PORT_FILE" ]; then
+    port=$(cat "$PORT_FILE" 2>/dev/null || true)
+  fi
+
+  if [ -f "$PID_FILE" ]; then
+    pid=$(cat "$PID_FILE" 2>/dev/null || true)
+    case "$pid" in
+      ''|*[!0-9]*) ;;
+      *)
+        if kill -0 "$pid" 2>/dev/null; then
+          stop_pid "$pid" "db-post"
+          stopped=$((stopped + 1))
+        fi
+        ;;
+    esac
+  fi
+
+  # PID 文件缺失或进程被重新拉起时，按命令行兜底清理
+  detect_proc_list
+  pids=$(find_pids_by_pattern "node_modules/db-post/dist/index.js")
+  pids="$pids $(find_pids_by_pattern "${DBX_HOME}/lib/node_modules/db-post")"
+  # 全局安装在 PATH 里的启动脚本，进程命令行会带上 bin/db-post
+  pids="$pids $(find_pids_by_pattern "/bin/db-post")"
+  if [ -n "$port" ]; then
+    pids="$pids $(find_pids_by_pattern "cloudflared tunnel --url http://localhost:${port}")"
+  fi
+
+  for pid in $(printf '%s\n' $pids | sort -u); do
+    case "$pid" in ''|*[!0-9]*) continue ;; esac
+    if kill -0 "$pid" 2>/dev/null; then
+      stop_pid "$pid" "db-post 残留进程"
+      stopped=$((stopped + 1))
+    fi
+  done
+
+  if [ "$stopped" -eq 0 ]; then
+    skip "没有正在运行的 db-post 进程"
+  else
+    ok "相关进程已停止"
+  fi
+}
+
+uninstall_npm_package() {
+  step "卸载 npm 全局包"
+
+  # 优先使用安装目录里的 node/npm，避免系统 PATH 里没有对应版本
+  if [ -d "${DBX_HOME}/node/bin" ]; then
+    PATH="${DBX_HOME}/node/bin:$PATH"
+  fi
+  if [ -d "${DBX_HOME}/bin" ]; then
+    PATH="${DBX_HOME}/bin:$PATH"
+  fi
+  export PATH
+
+  if ! command -v npm >/dev/null 2>&1; then
+    skip "未找到 npm，跳过全局包卸载"
+    return 0
+  fi
+
+  local prefix
+  prefix=$(npm prefix -g 2>/dev/null || true)
+  if [ -n "$prefix" ] && [ -d "${prefix}/lib/node_modules/${DBX_PACKAGE}" ]; then
+    info "卸载全局包 ${DBX_PACKAGE}（${prefix}）..."
+    if npm uninstall -g "$DBX_PACKAGE" --no-fund --no-audit --loglevel=warn; then
+      ok "已卸载全局包 ${DBX_PACKAGE}"
+    else
+      warn "全局包卸载失败，可手动执行: npm uninstall -g ${DBX_PACKAGE}"
+    fi
+  else
+    skip "未发现全局安装的 ${DBX_PACKAGE}"
+  fi
+}
+
+uninstall_remove_files() {
+  step "删除安装文件"
+
+  if [ ! -e "$DBX_HOME" ]; then
+    skip "${DBX_HOME} 不存在"
+    return 0
+  fi
+
+  assert_safe_remove_path "$DBX_HOME"
+
+  info "删除 ${DBX_HOME}..."
+  if ! rm -rf "$DBX_HOME"; then
+    fail "删除 ${DBX_HOME} 失败，请手动执行: rm -rf ${DBX_HOME}"
+  fi
+  DIR_REMOVED=1
+  ok "已删除 ${DBX_HOME}"
+}
+
+confirm_uninstall() {
+  local answer=""
+  if [ "${DBX_YES:-0}" = "1" ]; then
+    return 0
+  fi
+
+  # curl | sh 执行时 stdin 是脚本内容，确认必须从终端读
+  if [ -r /dev/tty ]; then
+    printf "${YELLOW}[?]${RESET}    将停止 db-post 相关进程并删除 %s（含 Token、日志与自建数据），继续？[y/N] " "$DBX_HOME"
+    read -r answer < /dev/tty || true
+    case "$answer" in
+      y|Y|yes|YES) info "确认卸载" ;;
+      *) printf '\n'; info "已取消卸载"; exit 0 ;;
+    esac
+  else
+    fail "当前环境没有可交互终端，如确认卸载请加 DBX_YES=1 重新执行"
+  fi
+}
+
+print_uninstall_result() {
+  printf '\n'
+  printf "${GREEN}=========================================${RESET}\n"
+  printf "  db-post 卸载完成\n"
+  printf "${GREEN}=========================================${RESET}\n"
+  if [ "$DIR_REMOVED" = "1" ]; then
+    printf "  安装目录  : %s 已删除\n" "$DBX_HOME"
+  else
+    printf "  安装目录  : %s 不存在，无需删除\n" "$DBX_HOME"
+  fi
+  printf "  卸载日志  : %s\n" "$LOG_FILE"
+  printf '%s\n' "-----------------------------------------"
+  printf "  如曾在 shell 配置里写过 source %s/env.sh，请手动删除该行\n" "$DBX_HOME"
+  printf "${GREEN}=========================================${RESET}\n"
+}
+
+run_uninstall() {
+  STEP="卸载确认"
+  DIR_REMOVED=0
+
+  echo ""
+  echo "╭──────────────────────────────────────╮"
+  echo "│  db-post 卸载脚本                    │"
+  echo "╰──────────────────────────────────────╯"
+  echo ""
+  info "安装目录: ${DBX_HOME}"
+
+  confirm_uninstall
+  uninstall_stop_processes
+  uninstall_npm_package
+  uninstall_remove_files
+  print_uninstall_result
 }
 
 # ============================================================
@@ -1178,6 +1430,11 @@ print_manual_start() {
 # ============================================================
 
 main() {
+  if [ "$ACTION" = "uninstall" ]; then
+    run_uninstall
+    return 0
+  fi
+
   echo ""
   echo "╭──────────────────────────────────────╮"
   echo "│  db-post 安装脚本                    │"
@@ -1211,8 +1468,16 @@ main() {
 }
 
 # ============================================================
-# 执行（输出同时写入安装日志，失败时汇总报错）
+# 执行（输出同时写入日志，失败时汇总报错）
 # ============================================================
+
+# 子命令：uninstall / remove / --uninstall / -u；其余一律视为安装
+ACTION="install"
+for arg in "$@"; do
+  case "$arg" in
+    uninstall|remove|--uninstall|-u) ACTION="uninstall" ;;
+  esac
+done
 
 prepare_log
 if [ "$DEBUG" = "1" ] || [ "$DEBUG" = "true" ]; then

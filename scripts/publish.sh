@@ -17,6 +17,7 @@
 # 可选环境变量:
 #   DBX_PUBLISH_REGISTRY  发布目标 registry，默认 https://registry.npmjs.org
 #   DBX_LOGIN_TIMEOUT     非交互等待登录的超时秒数，默认 300
+#   DBX_NPM_OTP           账号 2FA 的一次性密码，设置后随 npm publish 传给 registry
 
 set -euo pipefail
 
@@ -264,12 +265,18 @@ if [ "$MODE" = "dry-run" ]; then
   exit 0
 fi
 
-if ! npm publish --registry="$REGISTRY"; then
+PUBLISH_ARGS=(--registry="$REGISTRY")
+if [ -n "${DBX_NPM_OTP:-}" ]; then
+  PUBLISH_ARGS+=("--otp=${DBX_NPM_OTP}")
+  info "使用 DBX_NPM_OTP 提供的一次性密码"
+fi
+
+if ! npm publish "${PUBLISH_ARGS[@]}"; then
   if [ "$VERSION_WRITTEN" = "1" ]; then
     warn "版本号已改写为 ${VERSION}，但本次发布未成功"
     info "如需回滚: git checkout -- package.json service/src/lib/version.ts"
   fi
-  fail "发布失败（若账号开启 2FA，需要在交互终端输入 OTP）"
+  fail "发布失败（账号 2FA 为 auth-and-writes：可用 DBX_NPM_OTP=六位码 重试，或在交互终端完成浏览器授权）"
 fi
 
 # ============================================================
