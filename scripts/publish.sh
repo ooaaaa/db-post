@@ -136,10 +136,6 @@ version_exists() {
   npm_at view "${PKG_NAME}@$1" version >/dev/null 2>&1
 }
 
-is_semver() {
-  printf '%s' "$1" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$'
-}
-
 # 同步写入 package.json 与 service/src/lib/version.ts，只替换字面量，不重排格式
 write_version() {
   node -e '
@@ -196,21 +192,18 @@ if version_exists "$VERSION"; then
 
   # shellcheck disable=SC2206
   VERSION_OPTIONS=($CANDIDATES)
-  printf "\n请选择要发布的版本：\n"
+  LABELS=("小版本 +1（patch）" "中版本 +1（minor）" "大版本 +1（major）")
+  MAX_IDX=${#VERSION_OPTIONS[@]}
+
+  printf "\n当前 npm 上最新版本: %s\n请选择要发布的版本：\n" "$LATEST"
   IDX=1
   for cand in "${VERSION_OPTIONS[@]}"; do
-    if version_exists "$cand"; then
-      printf "  %d) %s（已被占用）\n" "$IDX" "$cand"
-    else
-      printf "  %d) %s\n" "$IDX" "$cand"
-    fi
+    printf "  %d) %-10s %s\n" "$IDX" "$cand" "${LABELS[$((IDX - 1))]}"
     IDX=$((IDX + 1))
   done
-  MANUAL_IDX=$IDX
-  printf "  %d) 手动输入版本号\n" "$MANUAL_IDX"
 
   while :; do
-    printf "请输入序号 [1-%d]: " "$MANUAL_IDX"
+    printf "输入序号 [1-%d]: " "$MAX_IDX"
     read -r CHOICE || fail "读取输入失败"
     case "$CHOICE" in
       ''|*[!0-9]*)
@@ -218,20 +211,11 @@ if version_exists "$VERSION"; then
         continue
         ;;
     esac
-    if [ "$CHOICE" -ge 1 ] && [ "$CHOICE" -lt "$MANUAL_IDX" ]; then
-      NEW_VERSION="${VERSION_OPTIONS[$((CHOICE - 1))]}"
-    elif [ "$CHOICE" -eq "$MANUAL_IDX" ]; then
-      printf "请输入版本号（如 1.0.0）: "
-      read -r NEW_VERSION || fail "读取输入失败"
-    else
+    if [ "$CHOICE" -lt 1 ] || [ "$CHOICE" -gt "$MAX_IDX" ]; then
       warn "序号超出范围"
       continue
     fi
-
-    if ! is_semver "$NEW_VERSION"; then
-      warn "版本号格式不合法: $NEW_VERSION"
-      continue
-    fi
+    NEW_VERSION="${VERSION_OPTIONS[$((CHOICE - 1))]}"
     if version_exists "$NEW_VERSION"; then
       warn "$NEW_VERSION 已存在于 npm，请换一个"
       continue
